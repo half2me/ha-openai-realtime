@@ -41,6 +41,7 @@ from app.config import Settings
 from app.device import DeviceServer
 from app import prompts
 from app.phases import PhaseTracker, TurnLiveness
+from app.grok import GrokSession
 from app.live import LiveSession
 from app.realtime import RealtimeSession
 from app.session import Session, SessionFailed, SessionSetup
@@ -122,6 +123,10 @@ class Agent:
             on_idle=self._device_went_idle,
             on_real_speech=self._real_speech,
         )
+        if settings.engine == "grok":
+            # Grok searches the web without saying so: give it longer than a
+            # turn that shows its tools before calling the turn dead.
+            self.phases.THINKING_TIMEOUT_S = 40.0
         self._reply = ReplyAudio(self._play_chunk, self._reply_started, self._reply_stopped)
         self._resampler = InputResampler(settings.device_input_rate)
 
@@ -461,8 +466,8 @@ class Agent:
 
     async def _open(self, why: str) -> None:
         started = time.monotonic()
-        logger.info(f"🔌 opening an OpenAI session ({why})")
-        engine = LiveSession if self.settings.engine == "live" else RealtimeSession
+        logger.info(f"🔌 opening a voice session ({why})")
+        engine = {"live": LiveSession, "grok": GrokSession}.get(self.settings.engine, RealtimeSession)
         session = engine(self.settings, self._client, self)
         self._session = session
         setup_task = asyncio.create_task(self._session_setup(), name="session_setup")
@@ -470,7 +475,7 @@ class Agent:
             try:
                 await session.connect(self.OPEN_TIMEOUT_S)
             except Exception as e:
-                await self._fail_open(f"could not connect to OpenAI: {e!r}")
+                await self._fail_open(f"could not connect to the voice API: {e!r}")
                 return
             try:
                 setup = await setup_task
@@ -502,7 +507,7 @@ class Agent:
         self._note_activity()
         self._idle_task = asyncio.create_task(self._close_when_idle(), name="close_when_idle")
         logger.info(
-            f"✅ OpenAI session open in {(self._opened_at - started) * 1000:.0f} ms "
+            f"✅ voice session open in {(self._opened_at - started) * 1000:.0f} ms "
             f"({buffered_ms} ms of audio held meanwhile)"
         )
 
@@ -519,7 +524,7 @@ class Agent:
     async def _fail_open(self, reason: str) -> None:
         if self._state is not SessionState.OPENING:
             return  # already failed by the other path
-        logger.error(f"❌ OpenAI session failed to open: {reason}")
+        logger.error(f"❌ voice session failed to open: {reason}")
         self._state = SessionState.CLOSED
         self._session = None
         self._drop_buffered_audio()
@@ -559,7 +564,7 @@ class Agent:
         self._tool_calls = []
         self._state = SessionState.CLOSED
         age = time.monotonic() - self._opened_at if self._opened_at else 0.0
-        logger.info(f"🔌 OpenAI session closed after {age:.0f} s ({reason})")
+        logger.info(f"🔌 voice session closed after {age:.0f} s ({reason})")
         # The user woke the device or spoke while it closed: they want a session.
         if self._wake_while_closing or self._buffered_audio:
             self._wake_while_closing = False
@@ -584,7 +589,7 @@ class Agent:
             # Mid-turn, the turn is lost with the session: say so. Between
             # turns there's nothing to tell the device.
             if self.phases.current not in (None, "idle"):
-                self.device.send_json({"type": "error", "message": "connection to OpenAI lost"})
+                self.device.send_json({"type": "error", "message": "connection to the voice API lost"})
                 self.phases.force_idle(f"session lost: {reason}")
 
     # --- the session's events ---------------------------------------------------------------

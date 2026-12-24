@@ -81,7 +81,17 @@ def device_secret_problem(secret: str) -> str | None:
     return None
 
 
-ENGINES = ("realtime", "live")
+ENGINES = ("realtime", "live", "grok")
+XAI_BASE_URL = "https://api.grok.com/v1"
+
+
+def _optional(name: str, kind):
+    """A setting left out unless it's set; None too if it isn't a number."""
+    try:
+        return kind(_str(name)) if _str(name) else None
+    except ValueError:
+        logger.warning(f"⚠️ {name} isn't a number, ignoring it")
+        return None
 
 
 @dataclass
@@ -124,6 +134,21 @@ class Settings:
     transcription_language: str
     noise_reduction: str
     enable_web_search: bool
+    # Hard questions go to Claude when there's a key (engine grok).
+    anthropic_api_key: str
+    claude_model: str
+    claude_effort: str
+    claude_timeout_s: int
+    # Grok only: search posts on X; turn detection settings, None for Grok's own.
+    enable_x_search: bool
+    grok_vad_threshold: float | None
+    grok_vad_silence_ms: int | None
+    # The API to connect to; None for OpenAI's.
+    api_base_url: str | None
+    # Where the home is, when there's no Home Assistant to ask.
+    home_country: str
+    home_time_zone: str
+    home_temperature_unit: str
     web_search_model: str
     # Whether the model may end the conversation, so the device stops listening.
     enable_end_conversation: bool
@@ -164,6 +189,24 @@ class Settings:
 
     @classmethod
     def from_env(cls) -> "Settings":
+        settings = cls._from_env()
+        if settings.engine == "grok":
+            full_duplex = _bool("FULL_DUPLEX", True)
+            settings.openai_api_key = _str("XAI_API_KEY")
+            settings.api_base_url = _str("XAI_BASE_URL") or XAI_BASE_URL
+            settings.model = _str("GROK_MODEL") or "grok-voice-latest"
+            settings.voice = _str("GROK_VOICE") or "eve"
+            settings.speed = _float("GROK_SPEED", 1.0, 0.7, 1.5)
+            settings.reasoning_effort = _choice("GROK_REASONING", ("high", "none"), "none")
+            settings.turn_detection_type = "server_vad"
+            settings.mute_mic_while_speaking = not full_duplex
+            settings.interrupt_response = full_duplex
+            # Minutes a session is open may be billed, so none is kept waiting.
+            settings.session_idle_timeout_s = _int("KEEP_CONVERSATION_SECONDS", 0, 0, 600)
+        return settings
+
+    @classmethod
+    def _from_env(cls) -> "Settings":
         max_output_tokens = _int("MAX_OUTPUT_TOKENS", 0)
         noise_reduction = _str("NOISE_REDUCTION").lower()
         return cls(
@@ -192,6 +235,17 @@ class Settings:
             transcription_language=_str("TRANSCRIPTION_LANGUAGE").lower(),
             noise_reduction=noise_reduction if noise_reduction in ("near_field", "far_field") else "",
             enable_web_search=_bool("ENABLE_WEB_SEARCH", True),
+            anthropic_api_key=_str("ANTHROPIC_API_KEY"),
+            claude_model=_str("CLAUDE_MODEL") or "claude-opus-5-6",
+            claude_effort=_choice("CLAUDE_EFFORT", ("low", "medium", "high"), "medium"),
+            claude_timeout_s=_int("CLAUDE_TIMEOUT_SECONDS", 90, 10, 600),
+            enable_x_search=_bool("ENABLE_X_SEARCH", False),
+            grok_vad_threshold=_optional("GROK_VAD_THRESHOLD", float),
+            grok_vad_silence_ms=_optional("GROK_VAD_SILENCE_MS", int),
+            api_base_url=None,
+            home_country=_str("HOME_COUNTRY"),
+            home_time_zone=_str("HOME_TIME_ZONE"),
+            home_temperature_unit=_str("HOME_TEMPERATURE_UNIT"),
             web_search_model=_resolve_choice("WEB_SEARCH_MODEL", "WEB_SEARCH_MODEL_CUSTOM", "gpt-6-luna"),
             enable_end_conversation=_bool("ENABLE_END_CONVERSATION", True),
             ha_mcp_url=_str("HA_MCP_URL") or "http://supervisor/core/api/mcp",

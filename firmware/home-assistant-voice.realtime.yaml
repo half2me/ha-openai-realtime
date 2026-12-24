@@ -65,7 +65,7 @@ esphome:
   # entity compares it with the published manifest's.
   project:
     name: "craig-b.voice-pe-openai-realtime"
-    version: "1.7.0"
+    version: "1.7.0-ben.1"
   min_version: 2026.6.0
   on_boot:
     priority: 375
@@ -171,11 +171,7 @@ ota:
 
 http_request:
 
-update:
-  - platform: http_request
-    name: None
-    id: update_http_request
-    source: https://craig-b.github.io/ha-openai-realtime/firmware/manifest.json
+# No update entity: the published firmware would replace this build.
 
 # So ESPHome Builder can take the device over, to build it yourself.
 dashboard_import:
@@ -1991,10 +1987,12 @@ voice_kit:
   id: voice_kit_component
   i2c_id: internal_i2c
   reset_pin: GPIO4
+  # The echo canceller follows the volume (needs XMOS 1.3.104 or later).
+  audio_dac: aic3204_dac
   firmware:
-    url: https://github.com/esphome/voice-kit-xmos-firmware/releases/download/v1.3.1/ffva_v1.3.1_upgrade.bin
-    version: "1.3.1"
-    md5: 964635c5bf125529dab14a2472a15401
+    url: https://github.com/esphome/voice-kit-xmos-firmware/releases/download/v1.4.1/ffva_v1.4.1_upgrade.bin
+    version: "1.4.1"
+    md5: 059443e90a7c56f3ee2281c95cc68d9a
 
 # Sendspin related components are pinned to specific commits for reproducible builds
 external_components:

@@ -1,0 +1,37 @@
+# Replace POOL (5 places) with your pool name. app/ is openai_realtime_voice_agent/app.
+services:
+  backend:
+    image: ghcr.io/craig-b/amd64-openai-realtime-voice-agent:0.12.0@sha256:a9e7d3991afbfedf4a079a3676fc26784ef270d644db12014b76501c8bdbba1e
+    entrypoint: ["/opt/venv/bin/python3", "-m", "app.main"]
+    working_dir: /
+    restart: unless-stopped
+    environment:
+      SETTINGS_FILE: /grok/settings.env
+      TLS_DIR: /data/tls
+      PYTHONDONTWRITEBYTECODE: "1"
+    ports:
+      - "8765:8765"
+    volumes:
+      - /mnt/POOL/apps/grok-voice:/grok:ro
+      - /mnt/POOL/apps/grok-voice/app:/app:ro
+      - /mnt/POOL/apps/grok-voice/data:/data
+
+  link:
+    image: python:3.13-slim
+    command:
+      - sh
+      - -c
+      - >-
+        [ -x /data/venv/bin/python ] || python -m venv /data/venv;
+        /data/venv/bin/pip install -q --disable-pip-version-check aioesphomeapi==46.35.1 &&
+        exec /data/venv/bin/python /grok/link/link.py
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      SETTINGS_FILE: /grok/settings.env
+      DATA_DIR: /data
+      TLS_DIR: /data/tls
+      PYTHONUNBUFFERED: "1"
+    volumes:
+      - /mnt/POOL/apps/grok-voice:/grok:ro
+      - /mnt/POOL/apps/grok-voice/data:/data

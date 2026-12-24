@@ -21,6 +21,13 @@ HOUSE_RULES_HEADING = (
 )
 
 
+ASK_CLAUDE_RULE = (
+    "CLAUDE: You can hand hard questions to Claude with ask_claude; its description says when. Before you call it, "
+    'and only then, say one short line so the user knows to wait, such as "Let me ask Claude." Then pass on what '
+    "it said, and mention that it came from Claude."
+)
+
+
 def realtime(s: Settings, home: Home) -> str:
     """The instructions for a Realtime model, which listens, uses the tools and speaks."""
     rules = [
@@ -46,6 +53,36 @@ def realtime(s: Settings, home: Home) -> str:
             "ask), call end_conversation and say a goodbye of two or three words."
         )
     return _compose("realtime", rules, s.house_rules, home)
+
+
+def grok(s: Settings, home: Home) -> str:
+    """The instructions for Grok; about controlling the home only if there's a Home Assistant."""
+    if s.ha_token:
+        # The home's rules, and handing off to Claude if it can.
+        if not s.anthropic_api_key:
+            return realtime(s, home)
+        return f"{ASK_CLAUDE_RULE}\n\n{realtime(s, home)}"
+    rules = [
+        "You are a voice assistant in someone's home. Everything you say is spoken through a small speaker, so "
+        "never use lists, markdown, links or symbols.",
+        "STYLE: Talk like a person in a conversation. Keep answers to a sentence or two unless the user asks "
+        "for more or the question needs it. Don't end every answer with an offer or a question.",
+        "LIMITS: You aren't connected to anything in the home: you can't control lights, heating or other "
+        "devices, or set timers or alarms. If asked to, say so in a few words; never pretend you did it.",
+    ]
+    if s.anthropic_api_key:
+        rules.append(ASK_CLAUDE_RULE)
+    if s.enable_web_search:
+        rules.append(
+            "SEARCH: Search the web for anything current, such as the weather, news or opening hours, rather "
+            "than guessing."
+        )
+    if s.enable_end_conversation:
+        rules.append(
+            "ENDING: When the user has clearly finished (goodbye, good night, or thanks with nothing more to "
+            "ask), call end_conversation and say a goodbye of two or three words."
+        )
+    return _compose("Grok", rules, s.house_rules, home)
 
 
 def live_voice(s: Settings, home: Home) -> str:

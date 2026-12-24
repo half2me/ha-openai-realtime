@@ -2,6 +2,7 @@
 import asyncio
 import logging
 import os
+import secrets
 import sys
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from app.agent import Agent
 from app.event_bus import EventBus
 from app.realtime import RealtimeSession, takes_reasoning
 from app.session import Home, SessionSetup
+from app.claude import ASK_CLAUDE_DEFINITION, ask_claude
 from app.config import Settings, device_secret_problem
 from app.migrate import migrate_saved_options
 from app.tls import CERTIFICATE_FILE, fingerprint_key, link_fingerprint
@@ -26,6 +28,9 @@ from app.tools import (
     web_search,
 )
 
+# Before anything reads the environment; what's set in it already wins.
+dotenv.load_dotenv(os.environ.get("SETTINGS_FILE") or None)
+
 # LOG_LEVEL (add-on option) defaults to INFO; DEBUG logs every OpenAI event.
 _LOG_LEVEL_NAME = os.environ.get("LOG_LEVEL", "INFO").upper()
 _LOG_LEVEL = getattr(logging, _LOG_LEVEL_NAME, logging.INFO)
@@ -36,7 +41,6 @@ for noisy in ("httpx", "mcp", "openai"):
     logging.getLogger(noisy).setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 
-dotenv.load_dotenv()
 
 
 class Application:
@@ -72,9 +76,9 @@ class Application:
             ha_tools, config = [], {}
         home = Home(
             town=s.home_town,
-            country=str(config.get("country") or ""),
-            time_zone=str(config.get("time_zone") or ""),
-            temperature_unit=str((config.get("unit_system") or {}).get("temperature") or ""),
+            country=str(config.get("country") or s.home_country),
+            time_zone=str(config.get("time_zone") or s.home_time_zone),
+            temperature_unit=str((config.get("unit_system") or {}).get("temperature") or s.home_temperature_unit),
         )
         return SessionSetup(
             tools=self._tools(ha_tools, home),
@@ -91,6 +95,11 @@ class Application:
             # GPT-Live's backend searches the web with OpenAI's own tool instead.
             tools.add(
                 WEB_SEARCH_DEFINITION, web_search(self._client, s.web_search_model, home.web_search_location())
+            )
+        if s.engine == "grok" and s.anthropic_api_key:
+            tools.add(
+                ASK_CLAUDE_DEFINITION,
+                ask_claude(s.anthropic_api_key, s.claude_model, s.claude_effort, s.claude_timeout_s),
             )
         for definition, handler in ha_tools:
             tools.add(definition, handler)
@@ -146,12 +155,15 @@ class Application:
             await asyncio.sleep(self.RESTART_WAIT_S)
             logger.error("❌ The add-on wasn't restarted after moving its settings: restart it to use them")
         if not s.openai_api_key:
-            raise ValueError("OPENAI_API_KEY environment variable is required")
+            name = "XAI_API_KEY" if s.engine == "grok" else "OPENAI_API_KEY"
+            raise ValueError(f"{name} is required: set it in settings.env")
+        if not s.device_secret and s.engine == "grok":
+            s.device_secret = _kept_secret(Path(s.tls_dir) / "device_secret")
         if problem := device_secret_problem(s.device_secret):
             raise ValueError(problem)
         if not s.ha_token:
             logger.warning("⚠️ No Home Assistant token: no Home Assistant tools")
-        self._client = AsyncOpenAI(api_key=s.openai_api_key)
+        self._client = AsyncOpenAI(api_key=s.openai_api_key, base_url=s.api_base_url)
         self.agent = Agent(s, self._client, self._session_setup)
         if s.engine == "live":
             tier = "" if s.live_service_tier == "auto" else f", {s.live_service_tier} tier"
@@ -159,6 +171,9 @@ class Application:
                 f"🎚️ GPT-Live {s.live_model}, voice {s.live_voice}; backend {s.live_backend_model} "
                 f"(reasoning {s.live_reasoning_effort}{tier})"
             )
+        elif s.engine == "grok":
+            duplex = "you can talk over it" if s.interrupt_response else "mic off while it speaks"
+            logger.info(f"🎚️ {s.model} (reasoning {s.reasoning_effort}), voice {s.voice}, {duplex}")
         else:
             reasoning = f"reasoning {s.reasoning_effort}" if takes_reasoning(s.model) else "no reasoning"
             logger.info(f"🎚️ {s.model} ({reasoning}), voice {s.voice}, turn detection {s.turn_detection_type}")
@@ -201,6 +216,15 @@ class Application:
         finally:
             listening.cancel()
             await asyncio.gather(listening, return_exceptions=True)
+
+
+def _kept_secret(path: Path) -> str:
+    """The device secret, made on first start and kept; the link container reads it too."""
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+            f.write(secrets.token_hex(32))
+    return path.read_text().strip()
 
 
 def _report_end(task: asyncio.Task) -> None:

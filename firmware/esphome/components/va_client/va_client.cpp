@@ -263,6 +263,7 @@ void VaClient::loop() {
     size_t head = this->audio_head_;
     size_t tail = this->audio_tail_;
     size_t fill = this->audio_fill_;
+    const uint32_t flushes = this->ring_flushes_;
     portEXIT_CRITICAL(&this->ring_mux_);
     if (fill > 0) {
       // Resampler cold-start SILENCE-PRIME (crackle fix). The resampler does NOT
@@ -345,8 +346,13 @@ void VaClient::loop() {
       if (accepted > 0) {
         this->last_fed_ms_ = millis();  // keep the chain "warm" for cold-detection
         portENTER_CRITICAL(&this->ring_mux_);
-        this->audio_head_ = (this->audio_head_ + accepted) % kAudioBufBytes;
-        this->audio_fill_ -= accepted;
+        // A flush (talk-over, stop) may have emptied the ring while play() ran on
+        // this core. What was played is then no longer in it: subtracting it would
+        // wrap audio_fill_ below zero and replay the whole ring, old replies included.
+        if (flushes == this->ring_flushes_) {
+          this->audio_head_ = (this->audio_head_ + accepted) % kAudioBufBytes;
+          this->audio_fill_ -= accepted;
+        }
         portEXIT_CRITICAL(&this->ring_mux_);
         static uint32_t dbg_last = 0;
         uint32_t now = millis();
@@ -969,6 +975,7 @@ void VaClient::set_phase_(const std::string &phase) {
       this->audio_head_ = 0;
       this->audio_tail_ = 0;
       this->audio_fill_ = 0;
+      this->ring_flushes_++;
       portEXIT_CRITICAL(&this->ring_mux_);
       this->idle_emit_pending_ = false;
       ESP_LOGI(TAG, "phase=listening during reply — barge-in, flushed TTS queue");
@@ -1420,6 +1427,7 @@ void VaClient::send_interrupt() {
   this->audio_head_ = 0;
   this->audio_tail_ = 0;
   this->audio_fill_ = 0;
+  this->ring_flushes_++;
   portEXIT_CRITICAL(&this->ring_mux_);
   // Drop further incoming TTS until the backend confirms the turn boundary —
   // it keeps streaming the rest of the (already-generated) reply otherwise.
