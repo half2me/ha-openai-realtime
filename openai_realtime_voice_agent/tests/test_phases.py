@@ -166,3 +166,25 @@ async def test_a_transcript_arriving_after_the_reply_does_not_hold_up_idle(opena
     await device.wait_for_phase("idle", timeout=4.0)
     assert device.phases == ["listening", "thinking", "replying", "idle"]
     await device.close()
+
+
+async def test_long_question_over_a_reply_keeps_the_mic_open(start_addon, wake):
+    """Talking over a reply stops its playback; that must not send `idle`, which closes the mic."""
+    addon = await start_addon(MUTE_MIC_WHILE_SPEAKING="false")
+    device = await addon.connect()
+    session = await wake(device)
+    await session.user_turn()
+    reply = await session.start_response()
+    await reply.audio(b"\x02\x00" * 48000)
+    await device.wait_for_phase("replying")
+    question = await session.speech_started()
+    await reply.finish("cancelled")
+    await asyncio.sleep(1)  # still talking, well past the 300 ms idle debounce
+    assert device.phases[-1] == "listening"
+    await session.speech_stopped(question)
+    await device.wait_for_phase("thinking", 2)
+    await asyncio.sleep(1)
+    assert device.phases[-1] == "thinking"
+    await session.reply(b"\x04\x00" * 9600)
+    await device.wait_for_phase("idle")
+    await device.close()
