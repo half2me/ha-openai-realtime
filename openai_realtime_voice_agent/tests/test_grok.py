@@ -20,6 +20,7 @@ async def test_session_config(session):
     assert {"type": "web_search", "location": {"country": "HU"}} in c["tools"]
     assert [t.get("name") for t in c["tools"] if t["type"] == "function"] == ["end_conversation"]
     assert not {"truncation", "type", "max_output_tokens"} & set(c)
+    assert "CLOCK: This conversation began on" in c["instructions"]
     assert "can't control" in c["instructions"] and "GetLiveContext" not in c["instructions"]
 
 async def test_conversation_audio_both_ways(device, session):
@@ -64,3 +65,29 @@ async def test_makes_and_keeps_secret(start_addon):
     a = await start_addon(DEVICE_SECRET=None)
     s = (a.tls_dir / "device_secret").read_text()
     assert len(s) == 64 and a.app.settings.device_secret == s
+
+async def test_long_question_while_talking_over_keeps_the_mic_open(device, session, running):
+    await session.user_turn()
+    r = await session.start_response()
+    await r.audio(b"\x02\x00" * 48000)
+    await device.wait_for_phase("replying")
+    item = await session.speech_started()
+    await device.wait_for_phase("listening", 2)
+    await r.finish("cancelled")
+    await asyncio.sleep(2.2)  # still talking, past the 1.5 s idle debounce
+    assert device.phases[-1] == "listening"
+    await session.speech_stopped(item)
+    await device.wait_for_phase("thinking", 2)
+    await asyncio.sleep(2)
+    assert device.phases[-1] == "thinking"
+    await session.reply(b"\x04\x00" * 9600)
+    await device.wait_for_phase("replying", 2)
+    await device.wait_for_phase("idle")
+
+def test_clock():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from app import prompts
+    assert datetime.now(ZoneInfo("Europe/Budapest")).strftime("%A") in prompts.clock("Europe/Budapest")
+    assert "(Europe/Budapest)" in prompts.clock("Europe/Budapest")
+    assert "(UTC)" in prompts.clock("") and "convert it to No/Where" in prompts.clock("No/Where")

@@ -107,6 +107,10 @@ class PhaseTracker:
         self._emit("replying")
 
     def bot_stopped(self) -> None:
+        if self._current in ("listening", "thinking"):
+            # The user talked over the reply, which stopped it: their turn has
+            # begun, and an idle now would close the mic mid-question.
+            return
         self._cancel_pending_idle()
         self._idle_task = asyncio.create_task(self._idle_after_debounce())
 

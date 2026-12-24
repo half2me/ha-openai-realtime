@@ -9,6 +9,8 @@ house rules are the owner's: the assistant's personality, its language, and
 anything particular to the home.
 """
 import logging
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app.config import Settings
 from app.session import Home
@@ -24,7 +26,9 @@ HOUSE_RULES_HEADING = (
 ASK_CLAUDE_RULE = (
     "CLAUDE: You can hand hard questions to Claude with ask_claude; its description says when. Before you call it, "
     'and only then, say one short line so the user knows to wait, such as "Let me ask Claude." Then pass on what '
-    "it said, and mention that it came from Claude."
+    "it said, and mention that it came from Claude. Until ask_claude has returned you don't know Claude's answer: "
+    "never say or guess what Claude said. If the user speaks meanwhile, say in a few words that Claude is still "
+    "thinking."
 )
 
 
@@ -130,6 +134,20 @@ def live_backend(s: Settings, home: Home) -> str:
             "When you're asked to end the conversation because the user has finished, call end_conversation."
         )
     return _compose("live backend", rules, s.house_rules, home)
+
+
+def clock(time_zone: str) -> str:
+    """The time now, for a model that would otherwise make one up."""
+    try:
+        now, zone = datetime.now(ZoneInfo(time_zone)), time_zone
+    except (ZoneInfoNotFoundError, ValueError):  # no zone set, or no zone data here
+        now, zone = datetime.now(timezone.utc), "UTC"
+        if time_zone:
+            zone += f"; convert it to {time_zone}"
+    return (
+        f"CLOCK: This conversation began on {now:%A} {now.day} {now:%B %Y} at {now:%H:%M} ({zone}). Use this for the "
+        "date and time, and nothing else you may believe about them."
+    )
 
 
 def announcement(message: str) -> str:
