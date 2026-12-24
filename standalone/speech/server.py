@@ -20,6 +20,7 @@ import re
 import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import numpy as np
 import soxr
@@ -46,10 +47,12 @@ START_MS, START_WHILE_SPEAKING_MS = _env("START_MS", 96), _env("START_WHILE_SPEA
 PEEK_MS, END_MS, UNFINISHED_END_MS = _env("PEEK_MS", 288), _env("END_MS", 480), _env("UNFINISHED_END_MS", 1100)
 MAX_TURN_MS = 60000
 PREROLL_FRAMES = 12
+PARAKEET = "istupakov/parakeet-tdt-0.6b-v3-onnx"
+MODELS = Path(_env("HF_HOME", "models"))
 VOICE, STEPS, SPEED = _env("SPEECH_VOICE", "F1"), _env("SPEECH_STEPS", 8), _env("SPEECH_SPEED", 1.05)
 
 HANGING = set(
-    "and but or so because if the a an to of for with in on at is are my your that which um uh er hmm like "
+    "and but or so because if the a an to of for with in on at is are my your that which how um uh er hmm like "
     "és de vagy mert hogy ha a az egy meg is hát ami aki amikor szóval ö öö hm".split()
 )
 
@@ -62,6 +65,23 @@ def finished(text: str) -> bool:
     return text.rstrip()[-1:] in ".?!" and words[-1] not in HANGING
 
 
+def parakeet() -> Path:
+    """The folder with Parakeet's files, downloaded the first time.
+
+    Plain files, not the Hugging Face cache: there the big model's second file
+    is a link into another folder, which onnxruntime refuses to follow.
+    """
+    from huggingface_hub import snapshot_download
+
+    folder = MODELS / PARAKEET.split("/")[1]
+    if not folder.exists():
+        log.info("downloading Parakeet (2.5 GB)")
+        partial = folder.with_name(folder.name + ".partial")
+        snapshot_download(PARAKEET, local_dir=partial, ignore_patterns=["*int8*", "*fp16*"])
+        partial.rename(folder)  # so a download cut short isn't taken for the model
+    return folder
+
+
 class Models:
     def __init__(self) -> None:
         import onnxruntime as ort
@@ -72,7 +92,7 @@ class Models:
         cuda = "CUDAExecutionProvider" in ort.get_available_providers()
         gpu = [("CUDAExecutionProvider", {"arena_extend_strategy": "kSameAsRequested", "cudnn_conv_algo_search": "HEURISTIC"})]
         providers = (gpu if cuda else []) + ["CPUExecutionProvider"]
-        self.asr = onnx_asr.load_model("nemo-parakeet-tdt-0.6b-v3", providers=providers)
+        self.asr = onnx_asr.load_model("nemo-parakeet-tdt-0.6b-v3", parakeet(), providers=providers)
         self.tts = TTS()
         if cuda:
             # supertonic only takes providers by name, and loads on the processor otherwise.
@@ -238,7 +258,8 @@ class Conversation:
 
 async def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
-    logging.getLogger("websockets").setLevel(logging.WARNING)
+    for noisy in ("websockets", "httpx", "supertonic"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
     started = time.monotonic()
     log.info("loading the models")
     models = Models()
