@@ -136,6 +136,14 @@ def live_backend(s: Settings, home: Home) -> str:
     return _compose("live backend", rules, s.house_rules, home)
 
 
+# Asked about it, Grok says it only gets the words.
+HEARING = (
+    "HEARING: The user's voice reaches you as sound, not as a transcript. Let their tone, pace and mood shape how you "
+    "answer. If they ask what you hear in their voice, say what you notice and how sure you are; never say you only "
+    "get text, and never make up a tone you didn't notice."
+)
+
+
 def clock(time_zone: str) -> str:
     """The time now, for a model that would otherwise make one up."""
     try:

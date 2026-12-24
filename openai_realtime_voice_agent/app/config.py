@@ -197,7 +197,7 @@ class Settings:
             settings.model = _str("GROK_MODEL") or "grok-voice-latest"
             settings.voice = _str("GROK_VOICE") or "eve"
             settings.speed = _float("GROK_SPEED", 1.0, 0.7, 1.5)
-            settings.reasoning_effort = _choice("GROK_REASONING", ("high", "none"), "none")
+            settings.reasoning_effort = _choice("GROK_REASONING", ("high", "none"), "high")
             settings.turn_detection_type = "server_vad"
             settings.mute_mic_while_speaking = not full_duplex
             settings.interrupt_response = full_duplex

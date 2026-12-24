@@ -15,7 +15,7 @@ async def test_session_config(session):
     assert "model=grok-voice-latest" in session.uri
     c = session.of_type("session.update")[0]["session"]
     assert c["turn_detection"] == {"type": "server_vad"} and c["voice"] == "eve"
-    assert c["reasoning"] == {"effort": "none"}
+    assert c["reasoning"] == {"effort": "high"}
     assert c["audio"]["input"]["format"] == c["audio"]["output"]["format"] == {"type": "audio/pcm", "rate": 24000}
     assert {"type": "web_search", "location": {"country": "HU"}} in c["tools"]
     assert [t.get("name") for t in c["tools"] if t["type"] == "function"] == ["end_conversation"]

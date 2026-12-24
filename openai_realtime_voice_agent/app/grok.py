@@ -54,7 +54,7 @@ class GrokSession(RealtimeSession):
             tools.append({"type": "x_search"})
         return {
             "voice": s.voice,
-            "instructions": f"{prompts.grok(s, setup.home)}\n\n{prompts.clock(setup.home.time_zone)}",
+            "instructions": f"{prompts.grok(s, setup.home)}\n\n{prompts.HEARING}\n\n{prompts.clock(setup.home.time_zone)}",
             "reasoning": {"effort": s.reasoning_effort},
             "turn_detection": turn_detection,
             "audio": {"input": audio_input, "output": {"format": pcm, "speed": s.speed}},
