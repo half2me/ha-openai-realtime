@@ -243,6 +243,8 @@ api:
   on_client_connected:
     - component.update: addon_link
     - micro_wake_word.start:
+    # Only the first model listed is on by default.
+    - micro_wake_word.enable_model: hey_jarvis
     # Keep "stop" disabled in the resting/idle state; on_phase arms it only while
     # the assistant is replying. Explicit here so the boot state is deterministic
     # regardless of whether the HA api or the va_client WS connects first.
