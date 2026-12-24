@@ -91,3 +91,65 @@ def test_clock():
     assert datetime.now(ZoneInfo("Europe/Budapest")).strftime("%A") in prompts.clock("Europe/Budapest")
     assert "(Europe/Budapest)" in prompts.clock("Europe/Budapest")
     assert "(UTC)" in prompts.clock("") and "convert it to No/Where" in prompts.clock("No/Where")
+
+@pytest.mark.parametrize("text,hit", [
+    ("Stop.", 1), ("Never mind.", 1), ("Nevermind", 1), ("Oh, sorry, never mind!", 1), ("Stop, stop, stop.", 1),
+    ("Actually, forget it, thanks.", 1), ("Mégse.", 1), ("Hagyjuk, köszi.", 1), ("Alexa, cancel that please", 1),
+    ("Stop the music.", 0), ("When does the bus stop?", 0), ("Never mind the weather, what's the time?", 0),
+    ("Turn off the light", 0), ("No.", 0), ("Okay", 0), ("Cancel my alarm", 0), ("", 0)])
+def test_never_mind_words(text, hit):
+    from app.grok import NEVER_MIND, _words
+    assert bool(NEVER_MIND.fullmatch(_words(text))) == bool(hit)
+
+
+@pytest.mark.parametrize("reply_first", [True, False])
+async def test_never_mind_goes_quiet(device, session, running, reply_first):
+    item = await session.speech_started()
+    await session.speech_stopped(item)
+    await device.wait_for_phase("thinking")
+    if reply_first:
+        r = await session.start_response()
+        await r.audio(b"\x02\x00" * 24000)
+        await device.wait_for_phase("replying")
+    await session.transcript(item, "Never mind.")
+    await device.wait_for_phase("idle")
+    assert device.phases[-2:] == ["listening", "idle"]
+    before = len(device.audio)
+    if reply_first:
+        await r.finish("cancelled")
+    else:
+        r = await session.start_response()
+        await r.audio(b"\x02\x00" * 24000)
+    await session.wait_for("response.cancel")
+    await asyncio.sleep(2)
+    assert len(device.audio) == before and device.phases[-1] == "idle"
+    heard = session.count("input_audio_buffer.append")
+    await device.send_audio(b"\x01\x00" * 1600)
+    await asyncio.sleep(0.3)
+    assert session.count("input_audio_buffer.append") == heard
+
+
+async def test_does_not_hear_its_goodbye(device, session, running):
+    await session.user_turn()
+    await session.function_call("end_conversation", {})
+    await session.wait_for("conversation.item.create")
+    heard = session.count("input_audio_buffer.append")
+    await device.send_audio(b"\x01\x00" * 1600)
+    await asyncio.sleep(0.3)
+    assert session.count("input_audio_buffer.append") == heard
+    await device.send({"type": "wake"})
+    await device.send_audio(b"\x01\x00" * 1600)
+    await session.wait_for("input_audio_buffer.append", heard + 1)
+
+
+def test_home_rules_only_with_home_assistant(monkeypatch):
+    from app import prompts
+    from app.config import Settings
+    from app.session import Home
+    monkeypatch.setenv("ENGINE", "grok"); monkeypatch.setenv("XAI_API_KEY", "k")
+    home = Home(town="", country="HU", time_zone="", temperature_unit="")
+    monkeypatch.setenv("LONGLIVED_TOKEN", ""); monkeypatch.delenv("SUPERVISOR_TOKEN", raising=False)
+    assert "HOME: You control" not in prompts.grok(Settings.from_env(), home)
+    monkeypatch.setenv("LONGLIVED_TOKEN", "t")
+    text = prompts.grok(Settings.from_env(), home)
+    assert "HOME: You control" in text and "LIMITS" not in text and "Talk like a person" in text

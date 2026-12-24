@@ -11,6 +11,9 @@ services:
       PYTHONDONTWRITEBYTECODE: "1"
     ports:
       - "8765:8765"
+    # For a Home Assistant container on this machine: join a network it is on, so
+    # that HA_MCP_URL=http://homeassistant:8123/api/mcp works.
+    # networks: {default: {}, its-network: {}}   (and at the top level: networks: {its-network: {external: true}})
     volumes:
       - /mnt/POOL/apps/grok-voice:/grok:ro
       - /mnt/POOL/apps/grok-voice/app:/app:ro

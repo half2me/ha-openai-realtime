@@ -5,6 +5,7 @@ differs: the session's settings, web and X search running on Grok's side, and
 what happens when the user talks over a reply.
 """
 import logging
+import re
 import time
 
 from app import prompts
@@ -12,6 +13,20 @@ from app.realtime import RealtimeSession
 from app.session import SessionSetup
 
 logger = logging.getLogger(__name__)
+
+# Said on its own, this takes the wake back. The device's own "stop" only works
+# once a reply is playing, and Grok would answer it like any other question.
+NEVER_MIND = re.compile(
+    r"(?:(?:oh|ah|um|uh|hey|no|sorry|actually|ok|okay|alexa|grok) )*"
+    r"(?:(?:stop|never ?mind|cancel(?: that)?|forget (?:it|about it|that)|nothing|go away|shut up|be quiet"
+    r"|mégsem?|semmi|hagyjuk|hagyd|állj)(?: |$))+"
+    r"(?:please|thanks|thank you|now|alexa|grok|köszi|köszönöm)?"
+)
+
+
+def _words(text: str) -> str:
+    return " ".join(re.sub(r"[^\w\s]", " ", text.lower()).split())
+
 
 
 class GrokSession(RealtimeSession):
@@ -68,6 +83,16 @@ class GrokSession(RealtimeSession):
             logger.info("✋ talked over: dropping the rest of the reply")
             self._cancelled.add(self._response_id)
         await super()._on_input_audio_buffer_speech_started(event)
+
+    async def _on_response_created(self, event: dict) -> None:
+        await super()._on_response_created(event)
+        # A reply to a "never mind" may only now be starting.
+        await self._kill_racing_response()
+
+    async def _on_conversation_item_input_audio_transcription_completed(self, event: dict) -> None:
+        await super()._on_conversation_item_input_audio_transcription_completed(event)
+        if NEVER_MIND.fullmatch(_words(event.get("transcript") or "")):
+            await self._events.dismissed()
 
     async def _cancel_response(self) -> None:
         self._cancelled_at = time.monotonic()

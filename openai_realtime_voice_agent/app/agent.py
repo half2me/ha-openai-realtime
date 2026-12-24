@@ -145,6 +145,7 @@ class Agent:
         self._engaged_until = 0.0
         # A stop since the wake: the next `idle` opens no follow-up window.
         self._stopped = False
+        self._deaf = False
         # The follow-up window the device was told to open after the reply
         # the model speaks unasked; None for the usual one.
         self._speak_listen_ms: Optional[int] = None
@@ -241,6 +242,8 @@ class Agent:
             await self._interrupt()
 
     async def device_audio(self, pcm: bytes) -> None:
+        if self._deaf:
+            return
         self._note_activity()
         self._engaged_until = float("inf")
         audio = self._resampler.resample(pcm)
@@ -323,6 +326,23 @@ class Agent:
         """The model ended the conversation: the device opens no follow-up window after this reply."""
         self._stopped = True
         self.device.send_json({"type": "end"})
+        # With the mic open while it speaks, the model can hear its own goodbye
+        # and answer it: it hears nothing more until the next wake.
+        self._deaf = True
+        self._spawn(self._clear_input_audio(), "clear_input")
+
+    async def dismissed(self) -> None:
+        """The user took it back ("never mind"): go quiet, without a reply or a follow-up window."""
+        logger.info("🙊 never mind: going quiet")
+        self._end_unasked(self.STOPPED)
+        self._stopped = True
+        self._deaf = True
+        self._stop_tools()
+        self._end_engagement()
+        self._reply.flush()
+        self.phases.dismiss()
+        if self._state is SessionState.OPEN:
+            await self._session.interrupt()
 
     def _real_speech(self) -> None:
         if self._session is not None:
@@ -386,6 +406,7 @@ class Agent:
             self._note_activity()
             self._engaged_until = float("inf")
             self._stopped = False
+            self._deaf = False
             self._speak_listen_ms = listen_ms
             self._reply_began.clear()
             self._unasked_end = asyncio.get_running_loop().create_future()
@@ -439,6 +460,7 @@ class Agent:
         self._awaiting_speech = True
         self._engaged_until = float("inf")
         self._stopped = False
+        self._deaf = False
         self._speak_listen_ms = None
         if self._state is SessionState.CLOSED:
             self._begin_open("wake")

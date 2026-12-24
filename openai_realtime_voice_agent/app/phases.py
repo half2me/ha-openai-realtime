@@ -123,6 +123,15 @@ class PhaseTracker:
             logger.warning(f"📞 forcing phase idle ({reason[:90]})")
         self._emit("idle")
 
+    def dismiss(self) -> None:
+        """The user took the wake back. From `listening`, which drops the reply
+        audio the device still holds, an `idle` closes the mic with no follow-up."""
+        self._cancel_pending_idle()
+        self._cancel_watchdog()
+        self._suppress_thinking = True
+        self._emit("listening")
+        self._emit("idle")
+
     def stop(self) -> None:
         self._cancel_pending_idle()
         self._cancel_watchdog()

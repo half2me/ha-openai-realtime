@@ -49,6 +49,7 @@ Restart the app after changing `settings.env`.
 
 ## Good to know
 
+- Woke it by mistake? Say "never mind", "cancel" or "stop" on its own, or press the centre button.
 - Keep both containers running. Without `link`, the wake word doesn't start and the Voice PE
   restarts every 15 minutes.
 - Adding Home Assistant later: it asks for the Voice PE's encryption key, which is in `data/api_key`.

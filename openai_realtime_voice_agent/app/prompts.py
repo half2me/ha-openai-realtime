@@ -60,20 +60,27 @@ def realtime(s: Settings, home: Home) -> str:
 
 
 def grok(s: Settings, home: Home) -> str:
-    """The instructions for Grok; about controlling the home only if there's a Home Assistant."""
-    if s.ha_token:
-        # The home's rules, and handing off to Claude if it can.
-        if not s.anthropic_api_key:
-            return realtime(s, home)
-        return f"{ASK_CLAUDE_RULE}\n\n{realtime(s, home)}"
+    """The instructions for Grok, which can control the home only if there's a Home Assistant."""
     rules = [
         "You are a voice assistant in someone's home. Everything you say is spoken through a small speaker, so "
         "never use lists, markdown, links or symbols.",
         "STYLE: Talk like a person in a conversation. Keep answers to a sentence or two unless the user asks "
         "for more or the question needs it. Don't end every answer with an offer or a question.",
-        "LIMITS: You aren't connected to anything in the home: you can't control lights, heating or other "
-        "devices, or set timers or alarms. If asked to, say so in a few words; never pretend you did it.",
     ]
+    if s.ha_token:
+        rules.append(
+            "HOME: You control this home through your Home Assistant tools. Carry out requests at once, without "
+            'saying anything first, then confirm in a few words, such as "Kitchen light\'s off." Never say something '
+            "is done, or state a temperature or whether something is on, unless a tool just told you. If a tool finds "
+            "no matching device, call GetLiveContext to look the devices up by name and act on what it finds; only "
+            "then ask one short question. Use ordinary names, never entity IDs. If something fails, or you have no "
+            "tool for it, say so in a few words."
+        )
+    else:
+        rules.append(
+            "LIMITS: You aren't connected to anything in the home: you can't control lights, heating or other "
+            "devices, or set timers or alarms. If asked to, say so in a few words; never pretend you did it."
+        )
     if s.anthropic_api_key:
         rules.append(ASK_CLAUDE_RULE)
     if s.enable_web_search:
