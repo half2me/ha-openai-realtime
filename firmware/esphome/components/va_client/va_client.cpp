@@ -1132,7 +1132,7 @@ void VaClient::set_phase_(const std::string &phase) {
   });
 }
 
-void VaClient::start_session() {
+void VaClient::start_session(const std::string &wake_word) {
   // Open the streaming window. on_mic_data_ will start forwarding frames to
   // the server until "phase":"idle" comes back (response.done). Without this
   // gate, OpenAI Realtime's server VAD would respond to any speech in the
@@ -1175,7 +1175,7 @@ void VaClient::start_session() {
   // interrupt above so the backend sees interrupt → wake in order. The first
   // real mic frame for this turn doesn't flow until after this returns, so the
   // backend's clear on `wake` drops only audio from before it.
-  this->send_wake_();
+  this->send_wake_(wake_word);
   // New wake word starts a fresh session — drop any pending or active
   // follow-up window from the previous turn.
   this->followup_pending_ = false;
@@ -1374,17 +1374,22 @@ void VaClient::send_mic_flush_() {
   }
 }
 
-void VaClient::send_wake_() {
+void VaClient::send_wake_(const std::string &wake_word) {
   // Tell the backend a fresh wake started. It opens an OpenAI session if none
   // is open, and clears OpenAI's input buffer: an utterance the reply gated
   // mid-sentence otherwise leaves OpenAI's turn detection waiting for its end,
   // and the new question would get only an end, no start. Sent on every
   // start_session().
   if (this->ws_connected_ && this->ws_handle_ != nullptr) {
-    const char msg[] = "{\"type\":\"wake\"}";
+    // Which wake word it was lets the backend choose who answers. The words are
+    // the models' own names: letters and spaces, so they need no escaping.
+    std::string msg = "{\"type\":\"wake\"";
+    if (!wake_word.empty())
+      msg += ",\"wake_word\":\"" + wake_word + "\"";
+    msg += "}";
     auto handle = static_cast<esp_websocket_client_handle_t>(this->ws_handle_);
-    esp_websocket_client_send_text(handle, msg, sizeof(msg) - 1, portMAX_DELAY);
-    ESP_LOGI(TAG, "wake — sent {\"type\":\"wake\"}");
+    esp_websocket_client_send_text(handle, msg.c_str(), msg.size(), portMAX_DELAY);
+    ESP_LOGI(TAG, "wake — sent %s", msg.c_str());
   }
 }
 

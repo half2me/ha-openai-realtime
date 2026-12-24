@@ -41,6 +41,8 @@ from app.config import Settings
 from app.device import DeviceServer
 from app import prompts
 from app.phases import PhaseTracker, TurnLiveness
+from app.claude_chat import ClaudeSession, Memory
+from app.config import wake_word_key
 from app.grok import GrokSession
 from app.live import LiveSession
 from app.realtime import RealtimeSession
@@ -68,6 +70,7 @@ class Agent:
     # Mic audio held while a session opens; older audio is dropped beyond this.
     BUFFER_LIMIT_S = 10.0
     IDLE_CHECK_S = 1.0
+    CLAUDE_IDLE_S = 60
     IDLE_UNSTICK_COOLDOWN_S = 2.0
     # The device holds a follow-up window for up to this long while its reply
     # audio drains, then opens it; this much more covers the network.
@@ -123,6 +126,9 @@ class Agent:
             on_idle=self._device_went_idle,
             on_real_speech=self._real_speech,
         )
+        # Which engine the next session is: the wake word may choose Claude.
+        self._engine = settings.engine
+        self._claude_memory = Memory()
         if settings.engine == "grok":
             # Grok searches the web without saying so: give it longer than a
             # turn that shows its tools before calling the turn dead.
@@ -227,6 +233,7 @@ class Agent:
             # for an end: the new question would only get one.
             logger.info("👋 device wake → input audio cleared")
             await self._clear_input_audio()
+            self._choose_engine(str(data.get("wake_word") or ""))
             if self._session is not None:
                 self._session.woke()
             self._on_wake()
@@ -240,6 +247,25 @@ class Agent:
             await self._clear_input_audio()
         elif message_type == "interrupt":
             await self._interrupt()
+
+    def _choose_engine(self, wake_word: str) -> None:
+        """The wake word says who the user wants to talk to; a session with someone else makes way."""
+        s = self.settings
+        engine = s.engine
+        if wake_word_key(wake_word) in s.claude_wake_words:
+            if s.speech_url and s.anthropic_api_key:
+                engine = "claude"
+            else:
+                logger.warning(f"⚠️ {wake_word!r} is for Claude, which needs SPEECH_URL and ANTHROPIC_API_KEY")
+        if engine == self._engine:
+            return
+        logger.info(f"🔀 {wake_word or 'wake'}: {engine} instead of {self._engine}")
+        self._engine = engine
+        if self._state in (SessionState.OPEN, SessionState.OPENING):
+            self._state = SessionState.CLOSING
+            self._stop_tools()
+            self._reply.flush()
+            self._spawn(self._close(f"switching to {engine}"), "switch_engine")
 
     async def device_audio(self, pcm: bytes) -> None:
         if self._deaf:
@@ -488,9 +514,13 @@ class Agent:
 
     async def _open(self, why: str) -> None:
         started = time.monotonic()
-        logger.info(f"🔌 opening a voice session ({why})")
-        engine = {"live": LiveSession, "grok": GrokSession}.get(self.settings.engine, RealtimeSession)
-        session = engine(self.settings, self._client, self)
+        logger.info(f"🔌 opening a voice session with {self._engine} ({why})")
+        session: Session
+        if self._engine == "claude":
+            session = ClaudeSession(self.settings, self._client, self, self._claude_memory)
+        else:
+            engine = {"live": LiveSession, "grok": GrokSession}.get(self._engine, RealtimeSession)
+            session = engine(self.settings, self._client, self)
         self._session = session
         setup_task = asyncio.create_task(self._session_setup(), name="session_setup")
         try:
@@ -565,7 +595,9 @@ class Agent:
             if self._busy() or now < self._engaged_until:
                 continue
             quiet = now - max(self._last_activity, self._liveness.last_activity, self._engaged_until)
-            if quiet >= self.settings.session_idle_timeout_s:
+            # An open conversation with Claude costs nothing.
+            keep_s = self.CLAUDE_IDLE_S if self._engine == "claude" else self.settings.session_idle_timeout_s
+            if quiet >= keep_s:
                 self._idle_task = None
                 await self._close(f"idle for {quiet:.0f} s")
                 return

@@ -180,6 +180,11 @@ class Application:
         if s.log_what_you_say and s.engine == "realtime":
             language = s.transcription_language or ("Home Assistant's language" if s.ha_token else "en")
             logger.info(f"🗣️ Logging what you say, transcribed by {RealtimeSession.TRANSCRIPTION_MODEL} ({language})")
+        if s.speech_url and s.anthropic_api_key and s.claude_wake_words:
+            logger.info(
+                f"🧠 {' or '.join(map(repr, s.claude_wake_words))}: a conversation with {s.claude_chat_model} "
+                f"(effort {s.claude_chat_effort}), speech at {s.speech_url}"
+            )
         logger.info(
             f"🔁 Follow-up window {s.follow_up_ms // 1000} s, mic-open delay {s.follow_up_open_delay_ms} ms, "
             f"wake-open delay {s.wake_open_delay_ms} ms, playback prebuffer {s.playback_prebuffer_ms} ms"

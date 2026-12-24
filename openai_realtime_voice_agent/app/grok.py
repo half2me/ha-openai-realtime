@@ -17,10 +17,10 @@ logger = logging.getLogger(__name__)
 # Said on its own, this takes the wake back. The device's own "stop" only works
 # once a reply is playing, and Grok would answer it like any other question.
 NEVER_MIND = re.compile(
-    r"(?:(?:oh|ah|um|uh|hey|no|sorry|actually|ok|okay|alexa|grok) )*"
+    r"(?:(?:oh|ah|um|uh|hey|no|sorry|actually|ok|okay|alexa|grok|jarvis|claude) )*"
     r"(?:(?:stop|never ?mind|cancel(?: that)?|forget (?:it|about it|that)|nothing|go away|shut up|be quiet"
     r"|mégsem?|semmi|hagyjuk|hagyd|állj)(?: |$))+"
-    r"(?:please|thanks|thank you|now|alexa|grok|köszi|köszönöm)?"
+    r"(?:please|thanks|thank you|now|alexa|grok|jarvis|claude|köszi|köszönöm)?"
 )
 
 

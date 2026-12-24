@@ -106,7 +106,7 @@ class VaClient : public Component {
   float get_setup_priority() const override { return setup_priority::AFTER_WIFI; }
 
   // YAML-callable actions.
-  void start_session();
+  void start_session(const std::string &wake_word = "");
   void send_interrupt();
   // True once this turn has produced audible reply audio (the first
   // non-suppressed binary chunk set turn_t_first_audio_out_; reset to 0 on
@@ -139,7 +139,7 @@ class VaClient : public Component {
   // dangling-VAD guard: a server-VAD end-of-turn before the user speaks is a
   // stale pre-wake segment → backend suppresses its thinking + cancels its
   // garbage response. Sent on every start_session(); old backends ignore it.
-  void send_wake_();
+  void send_wake_(const std::string &wake_word);
   // Mic pre-roll helper (mic-task only, no lock). push appends to the rolling
   // ring while the session is closed; the ring is DISCARDED (not replayed) on
   // session open — see preroll_discard_pending_.

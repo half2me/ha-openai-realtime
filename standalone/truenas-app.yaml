@@ -1,4 +1,4 @@
-# Replace POOL (5 places) with your pool name. app/ is openai_realtime_voice_agent/app.
+# Replace POOL (7 places) with your pool name. app/ is openai_realtime_voice_agent/app.
 services:
   backend:
     image: ghcr.io/craig-b/amd64-openai-realtime-voice-agent:0.12.0@sha256:a9e7d3991afbfedf4a079a3676fc26784ef270d644db12014b76501c8bdbba1e
@@ -9,6 +9,8 @@ services:
       SETTINGS_FILE: /grok/settings.env
       TLS_DIR: /data/tls
       PYTHONDONTWRITEBYTECODE: "1"
+      # For conversations with Claude; leave it out without the speech service below.
+      SPEECH_URL: ws://speech:8766
     ports:
       - "8765:8765"
     # For a Home Assistant container on this machine: join a network it is on, so
@@ -35,6 +37,24 @@ services:
       DATA_DIR: /data
       TLS_DIR: /data/tls
       PYTHONUNBUFFERED: "1"
+    volumes:
+      - /mnt/POOL/apps/grok-voice:/grok:ro
+      - /mnt/POOL/apps/grok-voice/data:/data
+
+  # Speech for conversations with Claude; needs an NVIDIA card. Leave it out for Grok only.
+  # The first start installs about 5 GB into data/speech.
+  speech:
+    image: python:3.13-slim
+    command: ["sh", "/grok/speech/boot.sh"]
+    restart: unless-stopped
+    environment:
+      PYTHONUNBUFFERED: "1"
+      SPEECH_VOICE: F1
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - {driver: nvidia, count: all, capabilities: [gpu]}
     volumes:
       - /mnt/POOL/apps/grok-voice:/grok:ro
       - /mnt/POOL/apps/grok-voice/data:/data

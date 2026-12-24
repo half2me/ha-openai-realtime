@@ -65,7 +65,7 @@ esphome:
   # entity compares it with the published manifest's.
   project:
     name: "craig-b.voice-pe-openai-realtime"
-    version: "1.7.0-ben.1"
+    version: "1.8.0-ben.1"
   min_version: 2026.6.0
   on_boot:
     priority: 375
@@ -218,6 +218,23 @@ api:
         - component.update: addon_link
         - component.update: addon_connection
         - script.execute: control_leds
+    # Install firmware from an address on the network, so a new build needs no
+    # cable (standalone/link/flash.py). Only whoever holds the API's key can
+    # ask, and what is installed must match the md5 they give.
+    - action: install_firmware
+      variables:
+        url: string
+        checksum: string
+      then:
+        - if:
+            condition:
+              lambda: 'return api::global_api_server->get_noise_ctx().has_psk() && checksum.size() == 32;'
+            then:
+              - logger.log: "installing firmware from the network"
+              - ota.http_request.flash:
+                  id: ota_http_request
+                  url: !lambda 'return url;'
+                  md5: !lambda 'return checksum;'
   # va-direct: start micro_wake_word HERE (mirrors stock home-assistant-voice.yaml
   # and the fjfricke reference) instead of on_boot. Starting mWW at on_boot+1s
   # raced the XMOS voice-kit coming up, so mWW could begin reading a mic that
@@ -2159,8 +2176,8 @@ micro_wake_word:
     gain_factor: 4
   stop_after_detection: false
   models:
-    # PERSONAL VARIANT: alexa-only start wake word (microWakeWord v2.1).
-    # The stock start words (okay_nabu / hey_jarvis / hey_mycroft) were
+    # PERSONAL VARIANT: "alexa" and "hey jarvis" start words (microWakeWord v2.1).
+    # The other stock start words (okay_nabu / hey_mycroft) were
     # removed on purpose. "stop" stays — it's the reliable barge-in/interrupt
     # word, armed only while the assistant is replying (see on_phase below).
     # Models come from OHF-Voice/micro-wake-word, the project's home. The old
@@ -2168,6 +2185,9 @@ micro_wake_word:
     # separate repo with only a few releases (no v2.1_models).
     - model: https://github.com/OHF-Voice/micro-wake-word/releases/download/v2.1_models/alexa.json
       id: alexa
+    # The backend is told which of them it was, and chooses who answers.
+    - model: https://github.com/OHF-Voice/micro-wake-word/releases/download/v2.1_models/hey_jarvis.json
+      id: hey_jarvis
     - model: https://github.com/OHF-Voice/micro-wake-word/releases/download/stop/stop.json
       id: stop
       internal: true
@@ -2313,7 +2333,7 @@ micro_wake_word:
                             # the mic open after a Stop), so we drive it
                             # explicitly here. start_session() is idempotent
                             # against the send_interrupt() above.
-                            - lambda: 'id(va)->start_session();'
+                            - lambda: 'id(va)->start_session(wake_word);'
                             - lambda: id(voice_assistant_phase) = ${voice_assist_listening_for_command_phase_id};
                             - script.execute: control_leds
                           else:
@@ -2371,7 +2391,7 @@ micro_wake_word:
                                         # 400 ms, which let the chime tail leak into
                                         # the fresh mic as a ghost turn (2026-06-12).
                                         - delay: !lambda "return id(va)->get_wake_open_delay_ms();"
-                                  - lambda: 'id(va)->start_session();'
+                                  - lambda: 'id(va)->start_session(wake_word);'
                                   # Show "waiting for command" (blue spin) immediately on wake,
                                   # before the server VAD detects actual speech. va_client's
                                   # on_phase will overwrite to phase 3 (listening_for_command)
@@ -2395,16 +2415,19 @@ select:
       # Sets specific wake word probabilities computed for each particular model
       # Note probability cutoffs are set as a quantized uint8 value, each comment has the corresponding floating point cutoff
       # False Accepts per Hour values are tested against all units and channels from the Dinner Party Corpus.
-      # PERSONAL VARIANT: only the alexa@v2.1 model is built in now, so the
-      # three tiers just adjust its cutoff. Cutoffs are quantized uint8
+      # PERSONAL VARIANT: alexa and hey_jarvis are built in; hey_jarvis has the
+      # stock firmware's tiers. Cutoffs are quantized uint8
       # (round(probability * 255)); LOWER = more sensitive = more false
       # accepts. Spacing mirrors the proven okay_nabu tiers.
       lambda: |-
         if (x == "Slightly sensitive") {
+          id(hey_jarvis).set_probability_cutoff(247);
           id(alexa).set_probability_cutoff(217);   // ~0.85
         } else if (x == "Moderately sensitive") {
+          id(hey_jarvis).set_probability_cutoff(235);
           id(alexa).set_probability_cutoff(178);   // ~0.70
         } else if (x == "Very sensitive") {
+          id(hey_jarvis).set_probability_cutoff(212);
           id(alexa).set_probability_cutoff(140);   // ~0.55
         }
 

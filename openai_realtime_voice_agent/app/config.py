@@ -85,6 +85,11 @@ ENGINES = ("realtime", "live", "grok")
 XAI_BASE_URL = "https://api.grok.com/v1"
 
 
+def wake_word_key(word: str) -> str:
+    """A wake word however it's written: "Hey Jarvis" and "hey_jarvis" are one."""
+    return " ".join(word.lower().replace("_", " ").split())
+
+
 def _optional(name: str, kind):
     """A setting left out unless it's set; None too if it isn't a number."""
     try:
@@ -139,6 +144,14 @@ class Settings:
     claude_model: str
     claude_effort: str
     claude_timeout_s: int
+    # Conversations with Claude itself (app/claude_chat.py), begun by these
+    # wake words, when there's a key and a speech server.
+    claude_wake_words: list[str]
+    speech_url: str
+    claude_url: str
+    claude_chat_model: str
+    claude_chat_effort: str
+    claude_remember_s: int
     # Grok only: search posts on X; turn detection settings, None for Grok's own.
     enable_x_search: bool
     grok_vad_threshold: float | None
@@ -239,6 +252,14 @@ class Settings:
             claude_model=_str("CLAUDE_MODEL") or "claude-opus-5-6",
             claude_effort=_choice("CLAUDE_EFFORT", ("low", "medium", "high"), "medium"),
             claude_timeout_s=_int("CLAUDE_TIMEOUT_SECONDS", 90, 10, 600),
+            claude_wake_words=[
+                wake_word_key(w) for w in _str("CLAUDE_WAKE_WORDS", "hey jarvis, hey claude").split(",") if w.strip()
+            ],
+            speech_url=_str("SPEECH_URL"),
+            claude_url=_str("CLAUDE_URL") or "https://api.anthropic.com/v1/messages",
+            claude_chat_model=_str("CLAUDE_CHAT_MODEL") or "claude-sonnet-5-6",
+            claude_chat_effort=_choice("CLAUDE_CHAT_EFFORT", ("low", "medium", "high"), "low"),
+            claude_remember_s=_int("CLAUDE_REMEMBER_MINUTES", 30, 0) * 60,
             enable_x_search=_bool("ENABLE_X_SEARCH", False),
             grok_vad_threshold=_optional("GROK_VAD_THRESHOLD", float),
             grok_vad_silence_ms=_optional("GROK_VAD_SILENCE_MS", int),
