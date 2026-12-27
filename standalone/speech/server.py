@@ -6,13 +6,17 @@ In:  binary  the microphone, 24 kHz 16-bit mono
      {"type":"clear"}                              forget what was heard so far
      {"type":"say","id":1,"text":"…","lang":"en"}  speak this, after what's queued
      {"type":"cancel"}                             drop everything still to be spoken
+     {"type":"guard"}                              another voice speaks: only tell the user's words from its echo
+     {"type":"played","audio":"…","text":"…"}      a piece of what that voice says, base64, and its words if known
 Out: {"type":"speech_started"}
+     {"type":"maybe"} {"type":"ignored"}           only as a guard: sound that may be the user, and that it wasn't
      {"type":"turn","text":"…"}                    the user finished; "" if there were no words
      {"type":"audio","id":1}                       and then its audio: one binary message, 24 kHz
 
 Silero finds the speech, Parakeet writes it down, Supertonic speaks.
 """
 import asyncio
+import base64
 import json
 import logging
 import os
@@ -52,6 +56,8 @@ MAX_TURN_MS = 60000
 CHECK_MS, UNSURE_MS = 256, 4000
 # The device plays a reply a little later than it's sent.
 ECHO_LAG_S = 0.4
+# As a guard, the other voice is written down in pieces this long.
+PIECE_S = 2.0
 PREROLL_FRAMES = 12
 # Tried in this order: Ultra gets more of the words right, above all in Hungarian and in noise; v3 is the fallback.
 PARAKEETS = [
@@ -112,7 +118,7 @@ class Words:
         return a.startswith(b) or b.startswith(a) or SequenceMatcher(None, a, b).ratio() >= 0.7
 
     def _echo(self, word: str) -> bool:
-        return (len(word) > 2 and word in self.run_together) or any(self._alike(word, w) for w in self.said)
+        return (len(word) > 4 and word in self.run_together) or any(self._alike(word, w) for w in self.said)
 
     def new(self) -> list[str]:
         """The words that aren't the reply's."""
@@ -129,9 +135,13 @@ class Words:
         if self.stops():
             return True
         new = self.new()
-        latest = [word for word, _ in (self.spans[:-1] if cut_short else self.spans)][-4:]
-        latest = [word for word in latest if word in new]
-        return len(latest) >= 3 and sum(len(w) > 2 and w.isalpha() and w not in NUMBERS for w in latest) >= 2
+        words = [word for word, _ in (self.spans[:-1] if cut_short else self.spans)]
+        # The second is for a longer question, which shares its "the" and "from" with the reply.
+        for latest, all_new, sure in ((words[-4:], 3, 2), (words[-8:], 4, 4)):
+            latest = [word for word in latest if word in new]
+            if len(latest) >= all_new and sum(len(w) > 2 and w.isalpha() and w not in NUMBERS for w in latest) >= sure:
+                return True
+        return False
 
     def without_echo(self) -> str:
         """The text without the piece of the reply it starts with, if it does."""
@@ -248,12 +258,15 @@ class Conversation:
         self.to_say: asyncio.Queue = asyncio.Queue()
         self.said = 0  # bumped by a cancel: what was asked for before it isn't sent
         self.playing_until = 0.0
-        self.sayings: deque = deque(maxlen=20)  # [from, until, words] of each sentence sent
+        self.sayings: deque = deque(maxlen=500)  # [from, until, words] of each sentence sent
+        self.guarding = False
+        self.piece: list[bytes] = []
+        self.piece_from = 0.0
         self.noting: set[asyncio.Task] = set()
         self.clear()
 
     def clear(self) -> None:
-        self.answering = False  # from the first question on, only words count as a user talking
+        self.answering = self.guarding  # from the first question on, only words count as a user talking
         self.resampler.clear()
         self.vad.reset()
         self.rest = np.zeros(0, np.float32)
@@ -288,6 +301,8 @@ class Conversation:
                 self.check, self.checked_ms, self.seen = None, CHECK_MS, 0
                 if not self.unsure:
                     await self.send({"type": "speech_started"})
+                elif self.guarding:
+                    await self.send({"type": "maybe"})
             return
         self.turn.append(frame)
         if self.unsure:
@@ -313,6 +328,8 @@ class Conversation:
                 if not (words.new() if self.began > self.playing_until else words.over_reply()):
                     log.info("ignored it: %s", "only the reply's own words" if words.spans else "no words")
                     self.clear_turn()
+                    if self.guarding:
+                        await self.send({"type": "ignored"})
                     return
                 await self.send({"type": "speech_started"})
             self.clear_turn()
@@ -343,6 +360,27 @@ class Conversation:
         """What a sound that began then may be an echo of."""
         now = time.monotonic()
         return " ".join(words for start, until, words in self.sayings if start <= now and until + ECHO_LAG_S >= when)
+
+    def played(self, audio: bytes, text: str) -> None:
+        """As a guard: note what the other voice says, and when. It comes faster than it's played."""
+        now = time.monotonic()
+        start = max(now, self.playing_until)
+        self.playing_until = start + len(audio) / 2 / WIRE_RATE
+        if text:  # it comes about when its audio does
+            self.sayings.append([start - 3, self.playing_until + 6, text])
+        if not self.piece:
+            self.piece_from = start
+        self.piece.append(audio)
+        if self.playing_until - self.piece_from >= PIECE_S or not audio:
+            whole, self.piece = b"".join(self.piece), []
+            if whole:
+                self.note_later([self.piece_from, self.playing_until, ""], whole)
+
+    def note_later(self, saying: list, audio: bytes) -> None:
+        self.sayings.append(saying)
+        noting = asyncio.create_task(self.note_words(saying, audio))
+        self.noting.add(noting)
+        noting.add_done_callback(self.noting.discard)
 
     async def note_words(self, saying: list, audio: bytes) -> None:
         """Add how the sentence is written down when it's heard: "21°C" comes back as "twenty-one degrees"."""
@@ -384,14 +422,10 @@ class Conversation:
             length = len(audio) / 2 / WIRE_RATE
             saying = [max(now, self.playing_until), max(now, self.playing_until) + length, message["text"]]
             self.playing_until = saying[1]
-            if audio:
-                self.sayings.append(saying)
             log.info("said %.1f s in %d ms", length, (now - started) * 1000)
             await self.send({"type": "audio", "id": message["id"]}, audio)
             if audio:
-                noting = asyncio.create_task(self.note_words(saying, audio))
-                self.noting.add(noting)
-                noting.add_done_callback(self.noting.discard)
+                self.note_later(saying, audio)
 
     async def run(self) -> None:
         speaking = asyncio.create_task(self.speak())
@@ -406,11 +440,16 @@ class Conversation:
                 elif data["type"] == "cancel":
                     self.said += 1
                     self.playing_until = 0.0
+                    self.piece = []
                     now = time.monotonic()
                     for saying in self.sayings:
                         saying[1] = min(saying[1], now)
                 elif data["type"] == "clear":
                     self.clear()
+                elif data["type"] == "guard":
+                    self.guarding = self.answering = True
+                elif data["type"] == "played":
+                    self.played(base64.b64decode(data.get("audio", "")), data.get("text", ""))
         except ConnectionClosed:
             pass
         finally:

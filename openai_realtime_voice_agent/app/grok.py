@@ -4,11 +4,14 @@ Grok's API follows OpenAI's Realtime API, so this is RealtimeSession with what
 differs: the session's settings, web and X search running on Grok's side, and
 what happens when the user talks over a reply.
 """
+import asyncio
+import base64
 import logging
 import re
 import time
 
 from app import prompts
+from app.guard import Guard
 from app.realtime import RealtimeSession
 from app.session import SessionSetup
 
@@ -74,11 +77,76 @@ class GrokSession(RealtimeSession):
     # An error this soon after a response.cancel is taken as "nothing to
     # cancel": Grok's error codes for that aren't documented.
     CANCEL_RACE_S = 2.0
+    GUARD_TIMEOUT_S = 2.0
 
     def __init__(self, *args, heard: Heard, **kwargs) -> None:
         super().__init__(*args, **kwargs)
         self._heard = heard
         self._cancelled_at = float("-inf")
+        s = self.settings
+        self._guard = (
+            Guard(s.speech_url, self._talked_over, self._said_over) if s.speech_url and s.interrupt_response else None
+        )
+        self._words_playing = ""  # of the reply, not yet given to the guard
+
+    async def connect(self, timeout: float) -> None:
+        if self._guard is not None:
+            await asyncio.gather(super().connect(timeout), self._guard.open(self.GUARD_TIMEOUT_S))
+        else:
+            await super().connect(timeout)
+
+    async def close(self) -> None:
+        if self._guard is not None:
+            await self._guard.close()
+        await super().close()
+
+    async def send_audio(self, audio: bytes) -> None:
+        await super().send_audio(audio if self._guard is None else await self._guard.for_grok(audio))
+
+    async def clear_input(self) -> None:
+        if self._guard is not None:
+            await self._guard.clear()
+        await super().clear_input()
+
+    async def interrupt(self) -> None:
+        if self._guard is not None:
+            await self._guard.stopped()
+        await super().interrupt()
+
+    async def _talked_over(self) -> None:
+        """The speech server hears the user over the reply."""
+        await self._guard.stopped()
+        if self._response_id is not None:
+            await self._cancel_response()
+        self._events.user_started()
+
+    async def _said_over(self, text: str) -> None:
+        """What they said, which Grok didn't hear."""
+        self._events.user_stopped()
+        if not re.search(r"\w", text):
+            self._events.turn_failed("heard no words")
+            return
+        if self.settings.log_what_you_say:
+            logger.info(f"🗣️ user, over the reply: {text}")
+        if NEVER_MIND.fullmatch(_words(text)):
+            await self._events.dismissed()
+            return
+        self._heard.user_said("", text)
+        await self._send({
+            "type": "conversation.item.create",
+            "item": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]},
+        })
+        await self._send({"type": "response.create"})
+
+    async def _on_response_output_audio_delta(self, event: dict) -> None:
+        await super()._on_response_output_audio_delta(event)
+        if self._guard is not None and event.get("response_id") not in self._cancelled:
+            words, self._words_playing = self._words_playing, ""
+            await self._guard.playing(base64.b64decode(event.get("delta", "")), words)
+
+    async def _on_response_output_audio_transcript_delta(self, event: dict) -> None:
+        await super()._on_response_output_audio_transcript_delta(event)
+        self._words_playing += event.get("delta", "")
 
     def _session_config(self, setup: SessionSetup) -> dict:
         s = self.settings
@@ -126,6 +194,8 @@ class GrokSession(RealtimeSession):
         if self._response_id is not None:
             logger.info("✋ talked over: dropping the rest of the reply")
             self._cancelled.add(self._response_id)
+        if self._guard is not None:
+            await self._guard.stopped()
         await super()._on_input_audio_buffer_speech_started(event)
 
     async def _on_response_created(self, event: dict) -> None:
@@ -148,6 +218,7 @@ class GrokSession(RealtimeSession):
     async def _on_response_done(self, event: dict) -> None:
         cut = (event.get("response") or {}).get("id") in self._cancelled
         self._heard.replied(self._reply_text.strip(), cut)
+        self._words_playing = ""
         await super()._on_response_done(event)
 
     async def _cancel_response(self) -> None:

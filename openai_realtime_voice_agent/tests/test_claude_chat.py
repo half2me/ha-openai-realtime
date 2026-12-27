@@ -182,7 +182,9 @@ async def test_other_wake_words_are_groks_and_claude_remembers(device, speech, c
 async def test_a_wake_without_a_word_is_groks(device, speech, openai):
     await device.send({"type": "wake"})
     await openai.connection(0)
-    assert speech.connections == 0
+    await asyncio.sleep(0.2)
+    # Grok only has the speech server guard it.
+    assert all(m["type"] != "say" for m in speech.received) and speech.connections <= 1
 
 
 async def test_talking_over_it(device, speech, claude):
