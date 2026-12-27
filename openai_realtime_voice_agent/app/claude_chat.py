@@ -12,6 +12,7 @@ import json
 import logging
 import re
 import time
+from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -225,7 +226,9 @@ class ClaudeSession:
         ]
         if s.enable_web_search:
             search: dict = {"type": self.WEB_SEARCH, "name": "web_search", "max_uses": self.MAX_SEARCHES}
-            if location := setup.home.web_search_location():
+            # Without the country: Claude's search takes only some, and refuses the whole request over
+            # any other (HU, for one). The instructions name the country anyway.
+            if location := replace(setup.home, country="").web_search_location():
                 search["user_location"] = location
             self._tools.append(search)
         self._memory.recall(s.claude_remember_s)

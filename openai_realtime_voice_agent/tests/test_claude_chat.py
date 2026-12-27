@@ -152,7 +152,8 @@ async def test_a_conversation_without_grok(device, speech, claude, openai):
     assert r["model"] == "claude-sonnet-5-6" and r["output_config"] == {"effort": "low"} and "thinking" not in r
     assert r["messages"][0]["content"][0]["text"].startswith("<time>") and words(r["messages"][0]) == ["Hello."]
     assert [t["name"] for t in r["tools"]] == ["end_conversation", "web_search"]
-    assert r["tools"][1]["user_location"] == {"type": "approximate", "country": "HU", "timezone": "Europe/Budapest"}
+    assert r["tools"][1]["user_location"] == {"type": "approximate", "timezone": "Europe/Budapest"}
+    assert "The home is in HU." in r["system"]
     assert "You are Claude" in r["system"] and "Grok" not in r["system"]
     await speech.hears("And?")
     await wait_until(lambda: len(claude.requests) == 2, 3, "second question")
