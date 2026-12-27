@@ -18,8 +18,10 @@ import logging
 import os
 import re
 import time
+import unicodedata
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from difflib import SequenceMatcher
 from pathlib import Path
 
 import numpy as np
@@ -41,11 +43,15 @@ def _env(name: str, default):
 
 
 START_P, STOP_P = _env("SPEECH_START", 0.5), _env("SPEECH_STOP", 0.35)
-# This much speech is a user talking; while a reply plays it takes more, so a cough or an echo doesn't stop it.
-START_MS, START_WHILE_SPEAKING_MS = _env("START_MS", 96), _env("START_WHILE_SPEAKING_MS", 256)
+# This much speech is a user talking. After the first question it takes words too, so noise or an echo doesn't stop a reply: see `Words`.
+START_MS = _env("START_MS", 96)
 # A pause this long is written down; the turn ends after a longer one, depending on whether it sounds finished.
 PEEK_MS, END_MS, UNFINISHED_END_MS = _env("PEEK_MS", 288), _env("END_MS", 480), _env("UNFINISHED_END_MS", 1100)
 MAX_TURN_MS = 60000
+# Sound that may only be noise, or the reply itself coming back: how often it's checked for words, and how much is kept.
+CHECK_MS, UNSURE_MS = 256, 4000
+# The device plays a reply a little later than it's sent.
+ECHO_LAG_S = 0.4
 PREROLL_FRAMES = 12
 # Tried in this order: Ultra gets more of the words right, above all in Hungarian and in noise; v3 is the fallback.
 PARAKEETS = [
@@ -69,6 +75,75 @@ def finished(text: str) -> bool:
     if not words:
         return True
     return text.rstrip()[-1:] in ".?!" and words[-1] not in HANGING
+
+
+# What noise is written down as.
+HUMS = set("m mm mmm hm hmm mhm uh um uhm ah oh eh er oo om hu a o".split())
+# One of these is enough to stop a reply, if it isn't the reply's own.
+STOPS = set("stop wait enough cancel allj varj eleg".split())
+NUMBERS = set(
+    "zero one two three four five six seven eight nine ten twenty thirty forty fifty sixty seventy eighty ninety hundred "
+    "percent degree degrees nulla egy ket ketto harom negy ot hat het nyolc kilenc tiz husz harminc negyven otven hatvan "
+    "hetven nyolcvan kilencven szaz szazalek fok".split()
+)
+
+
+class Words:
+    """What was heard, set against what was being said: noise has no words, an echo has only the reply's own."""
+
+    def __init__(self, heard: str, said: str = "") -> None:
+        self.heard = heard
+        words = [(self._plain(m[0]), m.start()) for m in re.finditer(r"\w+", heard)]
+        self.spans = [(word, at) for word, at in words if word not in HUMS]
+        self.said = re.findall(r"\w+", self._plain(said))
+        self.run_together = "".join(self.said)
+
+    @staticmethod
+    def _plain(text: str) -> str:
+        """Without accents, which a misheard echo often gets wrong."""
+        return "".join(c for c in unicodedata.normalize("NFD", text.lower()) if not unicodedata.combining(c))
+
+    @staticmethod
+    def _alike(a: str, b: str) -> bool:
+        if a == b:
+            return True
+        if min(len(a), len(b)) < 3:
+            return False
+        return a.startswith(b) or b.startswith(a) or SequenceMatcher(None, a, b).ratio() >= 0.7
+
+    def _echo(self, word: str) -> bool:
+        return (len(word) > 2 and word in self.run_together) or any(self._alike(word, w) for w in self.said)
+
+    def new(self) -> list[str]:
+        """The words that aren't the reply's."""
+        return [word for word, _ in self.spans if not self._echo(word)]
+
+    def stops(self) -> bool:
+        return any(word in STOPS for word in self.new())
+
+    def over_reply(self, cut_short: bool = False) -> bool:
+        """Whether the user is talking over the reply: the latest words are nearly all theirs, or tell it to stop.
+
+        An echo is misheard here and there, above all where a piece of it starts or ends (`cut_short`), and in numbers.
+        """
+        if self.stops():
+            return True
+        new = self.new()
+        latest = [word for word, _ in (self.spans[:-1] if cut_short else self.spans)][-4:]
+        latest = [word for word in latest if word in new]
+        return len(latest) >= 3 and sum(len(w) > 2 and w.isalpha() and w not in NUMBERS for w in latest) >= 2
+
+    def without_echo(self) -> str:
+        """The text without the piece of the reply it starts with, if it does."""
+        longest = 0
+        for start in range(len(self.said)):
+            n = 0
+            while n < len(self.spans) and start + n < len(self.said) and self._alike(self.spans[n][0], self.said[start + n]):
+                n += 1
+            longest = max(longest, n)
+        if 2 <= longest < len(self.spans):
+            return self.heard[self.spans[longest][1] :]
+        return self.heard
 
 
 def parakeet(repo: str, revision: str | None) -> Path:
@@ -173,18 +248,22 @@ class Conversation:
         self.to_say: asyncio.Queue = asyncio.Queue()
         self.said = 0  # bumped by a cancel: what was asked for before it isn't sent
         self.playing_until = 0.0
+        self.sayings: deque = deque(maxlen=20)  # [from, until, words] of each sentence sent
+        self.noting: set[asyncio.Task] = set()
         self.clear()
 
     def clear(self) -> None:
+        self.answering = False  # from the first question on, only words count as a user talking
         self.resampler.clear()
         self.vad.reset()
         self.rest = np.zeros(0, np.float32)
         self.preroll: deque = deque(maxlen=PREROLL_FRAMES)
         self.turn: list[np.ndarray] = []
-        self.talking = False
+        self.talking = self.unsure = False
         self.speech_ms = self.silence_ms = 0
         self.peek: asyncio.Future | None = None
-        self.peeked_at = 0
+        self.check: asyncio.Future | None = None
+        self.checked_ms = self.seen = 0
 
     async def mic(self, pcm: bytes) -> None:
         audio = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
@@ -199,15 +278,20 @@ class Conversation:
             self.preroll.append(frame)
             # Speech counts up and silence counts it down, so one soft frame doesn't start over.
             self.speech_ms = self.speech_ms + FRAME_MS if p >= START_P else max(0, self.speech_ms - FRAME_MS)
-            needed = START_WHILE_SPEAKING_MS if time.monotonic() < self.playing_until else START_MS
-            if self.speech_ms >= needed:
+            if self.speech_ms >= START_MS:
                 self.talking = True
                 self.silence_ms = 0
                 self.turn = list(self.preroll)
                 self.preroll.clear()
-                await self.send({"type": "speech_started"})
+                self.began = time.monotonic() - len(self.turn) * FRAME_MS / 1000
+                self.unsure = self.answering
+                self.check, self.checked_ms, self.seen = None, CHECK_MS, 0
+                if not self.unsure:
+                    await self.send({"type": "speech_started"})
             return
         self.turn.append(frame)
+        if self.unsure:
+            await self.look_for_words()
         if p >= (START_P if self.silence_ms else STOP_P):
             self.silence_ms = 0
             self.peek = None
@@ -223,11 +307,57 @@ class Conversation:
         if full or self.silence_ms >= (END_MS if finished(text) else UNFINISHED_END_MS):
             length = len(self.turn) * FRAME_MS / 1000
             log.info("heard %.1f s, ended after %d ms of silence", length, self.silence_ms)
+            words = Words(text, self.said_since(self.began))
+            if self.unsure:
+                # What began after the reply can't be its echo: then one word will do.
+                if not (words.new() if self.began > self.playing_until else words.over_reply()):
+                    log.info("ignored it: %s", "only the reply's own words" if words.spans else "no words")
+                    self.clear_turn()
+                    return
+                await self.send({"type": "speech_started"})
             self.clear_turn()
-            await self.send({"type": "turn", "text": text})
+            self.answering = self.answering or bool(words.spans)
+            await self.send({"type": "turn", "text": words.without_echo()})
+
+    async def look_for_words(self) -> None:
+        """While a reply is made or spoken: say that the user is talking only once there are words of theirs."""
+        if self.check is not None and self.check.done():
+            # Twice in a row: a piece of the reply cut off in the middle of a word is easily misheard, but only once.
+            words = Words(self.check.result(), self.said_since(self.began))
+            self.seen = self.seen + 1 if words.over_reply(cut_short=True) else 0
+            self.check = None
+            if self.seen >= 2 or words.stops():
+                self.unsure = False
+                await self.send({"type": "speech_started"})
+                return
+        self.checked_ms += FRAME_MS
+        if self.check is None and self.checked_ms >= CHECK_MS:
+            self.checked_ms = 0
+            self.check = asyncio.get_running_loop().run_in_executor(self.ears, self.models.hear, np.concatenate(self.turn))
+        extra = len(self.turn) - UNSURE_MS // FRAME_MS
+        if extra > 0:
+            del self.turn[:extra]
+            self.began += extra * FRAME_MS / 1000
+
+    def said_since(self, when: float) -> str:
+        """What a sound that began then may be an echo of."""
+        now = time.monotonic()
+        return " ".join(words for start, until, words in self.sayings if start <= now and until + ECHO_LAG_S >= when)
+
+    async def note_words(self, saying: list, audio: bytes) -> None:
+        """Add how the sentence is written down when it's heard: "21°C" comes back as "twenty-one degrees"."""
+        pcm = np.frombuffer(audio, dtype="<i2").astype(np.float32) / 32768
+        try:
+            heard = await asyncio.get_running_loop().run_in_executor(
+                self.ears, lambda: self.models.hear(soxr.resample(pcm, WIRE_RATE, RATE))
+            )
+        except Exception:
+            log.exception("couldn't write down what was said")
+            return
+        saying[2] += " " + heard
 
     def clear_turn(self) -> None:
-        self.turn, self.talking, self.peek = [], False, None
+        self.turn, self.talking, self.unsure, self.peek, self.check = [], False, False, None, None
         self.speech_ms = self.silence_ms = 0
 
     async def send(self, message: dict, audio: bytes | None = None) -> None:
@@ -252,9 +382,16 @@ class Conversation:
                 continue
             now = time.monotonic()
             length = len(audio) / 2 / WIRE_RATE
-            self.playing_until = max(now, self.playing_until) + length
+            saying = [max(now, self.playing_until), max(now, self.playing_until) + length, message["text"]]
+            self.playing_until = saying[1]
+            if audio:
+                self.sayings.append(saying)
             log.info("said %.1f s in %d ms", length, (now - started) * 1000)
             await self.send({"type": "audio", "id": message["id"]}, audio)
+            if audio:
+                noting = asyncio.create_task(self.note_words(saying, audio))
+                self.noting.add(noting)
+                noting.add_done_callback(self.noting.discard)
 
     async def run(self) -> None:
         speaking = asyncio.create_task(self.speak())
@@ -269,6 +406,9 @@ class Conversation:
                 elif data["type"] == "cancel":
                     self.said += 1
                     self.playing_until = 0.0
+                    now = time.monotonic()
+                    for saying in self.sayings:
+                        saying[1] = min(saying[1], now)
                 elif data["type"] == "clear":
                     self.clear()
         except ConnectionClosed:
