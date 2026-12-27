@@ -152,6 +152,8 @@ class Settings:
     claude_chat_model: str
     claude_chat_effort: str
     claude_remember_s: int
+    # The same for Grok.
+    grok_remember_s: int
     # Grok only: search posts on X; turn detection settings, None for Grok's own.
     enable_x_search: bool
     grok_vad_threshold: float | None
@@ -260,6 +262,7 @@ class Settings:
             claude_chat_model=_str("CLAUDE_CHAT_MODEL") or "claude-sonnet-5-6",
             claude_chat_effort=_choice("CLAUDE_CHAT_EFFORT", ("low", "medium", "high"), "low"),
             claude_remember_s=_int("CLAUDE_REMEMBER_MINUTES", 30, 0) * 60,
+            grok_remember_s=_int("GROK_REMEMBER_MINUTES", 30, 0) * 60,
             enable_x_search=_bool("ENABLE_X_SEARCH", False),
             grok_vad_threshold=_optional("GROK_VAD_THRESHOLD", float),
             grok_vad_silence_ms=_optional("GROK_VAD_SILENCE_MS", int),

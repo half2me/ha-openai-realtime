@@ -24,6 +24,46 @@ NEVER_MIND = re.compile(
 )
 
 
+class Heard:
+    """What was said with Grok lately, by whom, which outlives the sessions: Grok starts each one knowing nothing.
+
+    The user's side is there only if it's transcribed (log_what_you_say).
+    """
+
+    MAX_LINES = 24
+    MAX_CHARS = 600  # of one line
+
+    def __init__(self) -> None:
+        self.lines: list[dict] = []
+        self._used = 0.0
+
+    def user_spoke(self, item_id: str) -> None:
+        """Keep the turn's place: its words may come after the reply to it."""
+        self._add("The user", "", item_id)
+
+    def user_said(self, item_id: str, text: str) -> None:
+        for line in reversed(self.lines):
+            if item_id and line["id"] == item_id:
+                line["text"] = text
+                return
+        self._add("The user", text, item_id)
+
+    def replied(self, text: str, cut: bool) -> None:
+        if text:
+            self._add("You", text + (" … (the user cut in)" if cut else ""), "")
+
+    def _add(self, who: str, text: str, item_id: str) -> None:
+        self.lines = [*self.lines, {"who": who, "text": text, "id": item_id}][-self.MAX_LINES :]
+        self._used = time.monotonic()
+
+    def recall(self, max_age_s: float) -> str:
+        """For the instructions of a new session; "" if it's too long ago."""
+        if time.monotonic() - self._used > max_age_s:
+            self.lines = []
+        said = [f"{line['who']}: {line['text'][: self.MAX_CHARS]}" for line in self.lines if line["text"]]
+        return "\n".join([prompts.EARLIER, *said]) if said else ""
+
+
 def _words(text: str) -> str:
     return " ".join(re.sub(r"[^\w\s]", " ", text.lower()).split())
 
@@ -35,8 +75,9 @@ class GrokSession(RealtimeSession):
     # cancel": Grok's error codes for that aren't documented.
     CANCEL_RACE_S = 2.0
 
-    def __init__(self, *args, **kwargs) -> None:
+    def __init__(self, *args, heard: Heard, **kwargs) -> None:
         super().__init__(*args, **kwargs)
+        self._heard = heard
         self._cancelled_at = float("-inf")
 
     def _session_config(self, setup: SessionSetup) -> dict:
@@ -69,7 +110,10 @@ class GrokSession(RealtimeSession):
             tools.append({"type": "x_search"})
         return {
             "voice": s.voice,
-            "instructions": f"{prompts.grok(s, setup.home)}\n\n{prompts.HEARING}\n\n{prompts.clock(setup.home.time_zone)}",
+            "instructions": "\n\n".join(filter(None, (
+                prompts.grok(s, setup.home), prompts.HEARING, prompts.clock(setup.home.time_zone),
+                self._heard.recall(s.grok_remember_s),
+            ))),
             "reasoning": {"effort": s.reasoning_effort},
             "turn_detection": turn_detection,
             "audio": {"input": audio_input, "output": {"format": pcm, "speed": s.speed}},
@@ -91,8 +135,20 @@ class GrokSession(RealtimeSession):
 
     async def _on_conversation_item_input_audio_transcription_completed(self, event: dict) -> None:
         await super()._on_conversation_item_input_audio_transcription_completed(event)
-        if NEVER_MIND.fullmatch(_words(event.get("transcript") or "")):
+        text = (event.get("transcript") or "").strip()
+        if NEVER_MIND.fullmatch(_words(text)):
             await self._events.dismissed()
+        else:
+            self._heard.user_said(event.get("item_id") or "", text)
+
+    async def _on_input_audio_buffer_committed(self, event: dict) -> None:
+        if item_id := event.get("item_id"):
+            self._heard.user_spoke(item_id)
+
+    async def _on_response_done(self, event: dict) -> None:
+        cut = (event.get("response") or {}).get("id") in self._cancelled
+        self._heard.replied(self._reply_text.strip(), cut)
+        await super()._on_response_done(event)
 
     async def _cancel_response(self) -> None:
         self._cancelled_at = time.monotonic()

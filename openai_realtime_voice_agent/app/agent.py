@@ -43,7 +43,7 @@ from app import prompts
 from app.phases import PhaseTracker, TurnLiveness
 from app.claude_chat import ClaudeSession, Memory
 from app.config import wake_word_key
-from app.grok import GrokSession
+from app.grok import GrokSession, Heard
 from app.live import LiveSession
 from app.realtime import RealtimeSession
 from app.session import Session, SessionFailed, SessionSetup
@@ -129,6 +129,7 @@ class Agent:
         # Which engine the next session is: the wake word may choose Claude.
         self._engine = settings.engine
         self._claude_memory = Memory()
+        self._grok_heard = Heard()
         if settings.engine == "grok":
             # Grok searches the web without saying so: give it longer than a
             # turn that shows its tools before calling the turn dead.
@@ -518,8 +519,10 @@ class Agent:
         session: Session
         if self._engine == "claude":
             session = ClaudeSession(self.settings, self._client, self, self._claude_memory)
+        elif self._engine == "grok":
+            session = GrokSession(self.settings, self._client, self, heard=self._grok_heard)
         else:
-            engine = {"live": LiveSession, "grok": GrokSession}.get(self._engine, RealtimeSession)
+            engine = {"live": LiveSession}.get(self._engine, RealtimeSession)
             session = engine(self.settings, self._client, self)
         self._session = session
         setup_task = asyncio.create_task(self._session_setup(), name="session_setup")

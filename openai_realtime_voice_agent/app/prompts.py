@@ -189,6 +189,13 @@ def live_backend(s: Settings, home: Home) -> str:
     return _compose("live backend", rules, s.house_rules, home)
 
 
+# Followed by the last conversation, line by line.
+EARLIER = (
+    "EARLIER: What you and the user said to each other a little while ago, oldest first. If they refer back to it, "
+    "carry on from it. Otherwise don't bring it up."
+)
+
+
 # Asked about it, Grok says it only gets the words.
 HEARING = (
     "HEARING: The user's voice reaches you as sound, not as a transcript. Let their tone, pace and mood shape how you "

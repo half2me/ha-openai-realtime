@@ -172,3 +172,42 @@ def test_home_rules_only_with_home_assistant(monkeypatch):
     monkeypatch.setenv("LONGLIVED_TOKEN", "t")
     text = prompts.grok(Settings.from_env(), home)
     assert "HOME: You control" in text and "LIMITS" not in text and "Talk like a person" in text
+
+
+@pytest.mark.parametrize("minutes", ["30", "0"])
+async def test_remembers_the_last_conversation(start_addon, openai, monkeypatch, minutes):
+    from app.agent import Agent
+    monkeypatch.setattr(Agent, "IDLE_CHECK_S", 0.05)
+    addon = await start_addon(LOG_WHAT_YOU_SAY="true", SESSION_REUSE_TIMEOUT_SECONDS="0", GROK_REMEMBER_MINUTES=minutes)
+    device = await addon.connect()
+    await device.send({"type": "wake"})
+    await wait_until(lambda: len(openai.connections) == 1, 3, "a session")
+    first = openai.connections[0]
+    await wait_until(lambda: first.of_type("session.update"), 3, "its settings")
+    assert "EARLIER" not in first.of_type("session.update")[0]["session"]["instructions"]
+    item = await first.speech_started()
+    await first.speech_stopped(item)
+    await first.reply(b"\x02\x00" * 2400, transcript="Low heat, and stir.")
+    await first.transcript(item, "How do I make scrambled eggs?")  # after the reply, as it can be
+    await asyncio.wait_for(first.closed.wait(), 15)
+    await device.send({"type": "wake"})
+    await wait_until(lambda: len(openai.connections) == 2, 3, "the next session")
+    second = openai.connections[1]
+    await wait_until(lambda: second.of_type("session.update"), 3, "its settings")
+    told = second.of_type("session.update")[0]["session"]["instructions"]
+    said = "The user: How do I make scrambled eggs?\nYou: Low heat, and stir."
+    assert told.endswith(said) if minutes == "30" else "EARLIER" not in told and "eggs" not in told
+    await device.close()
+
+
+def test_heard():
+    from app.grok import Heard
+    heard = Heard()
+    assert heard.recall(60) == ""
+    heard.user_spoke("a")
+    heard.replied("One two", cut=True)
+    assert heard.recall(60).splitlines()[1:] == ["You: One two … (the user cut in)"]
+    for i in range(100):
+        heard.user_said("", f"line {i}")
+    lines = heard.recall(60).splitlines()[1:]
+    assert len(lines) == Heard.MAX_LINES and lines[-1] == "The user: line 99"
