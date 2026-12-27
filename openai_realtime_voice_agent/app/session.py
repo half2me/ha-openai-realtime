@@ -103,6 +103,8 @@ class SessionEvents(Protocol):
 class Session(Protocol):
     # Whether the agent opens a new session before this one's age limit.
     ROLLS_OVER: bool
+    # Whether the last response said something itself. Never with GPT-Live, whose backend only works.
+    spoke: bool
 
     @property
     def busy(self) -> bool:

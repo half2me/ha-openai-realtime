@@ -142,6 +142,25 @@ async def test_does_not_hear_its_goodbye(device, session, running):
     await session.wait_for("input_audio_buffer.append", heard + 1)
 
 
+@pytest.mark.parametrize("name,answered", [("end_conversation", False), ("other_tool", True)])
+async def test_says_goodbye_only_once(device, session, running, name, answered):
+    await session.user_turn()
+    r = await session.start_response()
+    await r.audio(b"\x02\x00" * 12000)
+    await r.transcript("Take care.")
+    await session.send({
+        "type": "response.function_call_arguments.done", "response_id": r.id, "item_id": "item_f",
+        "output_index": 1, "call_id": "call_f", "name": name, "arguments": "{}",
+    })
+    await r.finish()
+    await session.wait_for("conversation.item.create")
+    await asyncio.sleep(0.3)
+    assert session.count("response.create") == answered
+    if not answered:
+        await device.wait_for_phase("idle", timeout=5)
+        assert device.phases[-2:] == ["replying", "idle"]
+
+
 def test_home_rules_only_with_home_assistant(monkeypatch):
     from app import prompts
     from app.config import Settings

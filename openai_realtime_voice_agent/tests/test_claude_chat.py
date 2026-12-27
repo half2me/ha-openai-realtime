@@ -316,12 +316,13 @@ async def test_stop_while_a_tool_runs(device, speech, claude, running):
 
 
 async def test_says_goodbye_and_stops_listening(device, speech, claude):
-    claude.answers = [([("text", ["Good night."]), ("end_conversation", {})], "tool_use"), ([], "end_turn")]
+    claude.answers = [([("text", ["Good night."]), ("end_conversation", {})], "tool_use"), text("Sleep well.")]
     await wake(device, speech)
     await speech.hears("Good night.")
     await wait_until(lambda: {"type": "end"} in device.messages, 3, "end")
     await device.wait_for_phase("idle", timeout=5)
     assert speech.said == ["Good night."] and device.phases[-2:] == ["replying", "idle"]
+    assert len(claude.requests) == 1  # another answer would say goodbye again
     assert "error" not in [m["type"] for m in device.messages]
 
 

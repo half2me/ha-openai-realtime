@@ -90,8 +90,9 @@ def grok(s: Settings, home: Home) -> str:
         )
     if s.enable_end_conversation:
         rules.append(
-            "ENDING: When the user has clearly finished (goodbye, good night, or thanks with nothing more to "
-            "ask), call end_conversation and say a goodbye of two or three words."
+            "ENDING: When the user has clearly finished (goodbye, good night, thanks with nothing more to ask, or "
+            "only an okay, got it or makes sense once you've answered), say a goodbye of two or three words and "
+            "call end_conversation in that same reply. Say goodbye only once."
         )
     return _compose("Grok", rules, s.house_rules, home)
 
@@ -134,8 +135,9 @@ def claude(s: Settings, home: Home) -> str:
         )
     if s.enable_end_conversation:
         rules.append(
-            "ENDING: When the user has clearly finished (goodbye, good night, or thanks with nothing more to "
-            "ask), say a goodbye of two or three words and call end_conversation."
+            "ENDING: When the user has clearly finished (goodbye, good night, thanks with nothing more to ask, or "
+            "only an okay, got it or makes sense once you've answered), say a goodbye of two or three words and "
+            "call end_conversation in that same reply. Say goodbye only once."
         )
     return _compose("Claude", rules, s.house_rules, home)
 

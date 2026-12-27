@@ -46,6 +46,7 @@ class LiveSession:
     """A GPT-Live connection: the session's settings, the user's audio in, GPT-Live's events out."""
 
     ROLLS_OVER = False
+    spoke = False
     # Audio quieter than this (peak, of 32767) is silence.
     SILENCE_PEAK = 300
     # The voice is taken to have stopped after this much silence.

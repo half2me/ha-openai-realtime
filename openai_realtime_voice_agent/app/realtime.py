@@ -40,6 +40,7 @@ class RealtimeSession:
     """
 
     ROLLS_OVER = True
+    spoke = False
     # Transcribes the user for the log (log_what_you_say).
     TRANSCRIPTION_MODEL = "gpt-live-transcribe"
     # Share of max_context_tokens kept when OpenAI truncates the conversation.
@@ -278,9 +279,11 @@ class RealtimeSession:
 
     async def _on_response_created(self, event: dict) -> None:
         self._response_id = (event.get("response") or {}).get("id", "")
+        self.spoke = False
 
     async def _on_response_output_audio_delta(self, event: dict) -> None:
         if event.get("response_id") not in self._cancelled:
+            self.spoke = True
             self._events.reply_audio(base64.b64decode(event.get("delta", "")))
 
     async def _on_response_output_audio_done(self, event: dict) -> None:

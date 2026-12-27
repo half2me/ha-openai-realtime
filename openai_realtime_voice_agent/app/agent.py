@@ -712,9 +712,13 @@ class Agent:
     def response_done(self, session: Session) -> None:
         if self._tool_calls:
             calls, self._tool_calls = self._tool_calls, []
-            self._spawn(self._answer_tool_calls(session, calls), "tool_results")
+            # A goodbye said along with the call to end is the last word: an answer would say goodbye again.
+            done = session.spoke and all(task.get_name() == "tool_end_conversation" for _, task, _ in calls)
+            self._spawn(self._answer_tool_calls(session, calls, done), "tool_results")
 
-    async def _answer_tool_calls(self, session: Session, calls: list[tuple[str, asyncio.Task, int]]) -> None:
+    async def _answer_tool_calls(
+        self, session: Session, calls: list[tuple[str, asyncio.Task, int]], done: bool
+    ) -> None:
         """Send the calls' results, once all are in, for the model to answer with.
 
         After a stop, the results still go into the conversation, so it stays
@@ -728,6 +732,9 @@ class Agent:
         answer = all(stops == self._stops for _, _, stops in calls)
         if not answer:
             logger.info("🛑 tool results added unanswered: the user said stop")
+        elif done:
+            logger.info("👋 it has said goodbye: no more replies")
+            answer = False
         if session is self._session:  # not if the session the calls belong to has closed
             await session.send_tool_results(results, answer=answer)
 

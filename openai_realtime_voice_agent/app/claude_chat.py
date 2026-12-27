@@ -154,6 +154,7 @@ class ClaudeError(Exception):
 
 class ClaudeSession:
     ROLLS_OVER = False
+    spoke = False
     WEB_SEARCH = "web_search_20250305"  # the basic one: it needs no code execution, and is quicker
     MAX_SEARCHES = 3
     MAX_TOKENS = 8000
@@ -451,6 +452,7 @@ class ClaudeSession:
         self._memory.messages.append({"role": "assistant", "content": blocks})
         self._memory.touch()
         text = "".join(b["text"] for b in blocks if b["type"] == "text").strip() if self._said_something else ""
+        self.spoke = bool(text)
         if text and self.settings.log_what_you_say:
             logger.info(f"💬 Claude: {text}")
         logger.info(f"🧠 Claude was done in {time.monotonic() - started:.1f} s")
