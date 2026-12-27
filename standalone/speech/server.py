@@ -47,7 +47,13 @@ START_MS, START_WHILE_SPEAKING_MS = _env("START_MS", 96), _env("START_WHILE_SPEA
 PEEK_MS, END_MS, UNFINISHED_END_MS = _env("PEEK_MS", 288), _env("END_MS", 480), _env("UNFINISHED_END_MS", 1100)
 MAX_TURN_MS = 60000
 PREROLL_FRAMES = 12
-PARAKEET = "istupakov/parakeet-tdt-0.6b-v3-onnx"
+# Tried in this order: Ultra gets more of the words right, above all in Hungarian and in noise; v3 is the fallback.
+PARAKEETS = [
+    ("Masterx/parakeet-tdt-0.6b-ultra-onnx", "99b09f030a5a6efeaa13cf2cf54592100ce2c3f1"),
+    ("istupakov/parakeet-tdt-0.6b-v3-onnx", None),
+]
+if _env("SPEECH_PARAKEET", "ultra") == "v3":
+    PARAKEETS = PARAKEETS[1:]
 MODELS = Path(_env("HF_HOME", "models"))
 VOICE, STEPS, SPEED = _env("SPEECH_VOICE", "F1"), _env("SPEECH_STEPS", 8), _env("SPEECH_SPEED", 1.05)
 
@@ -65,34 +71,49 @@ def finished(text: str) -> bool:
     return text.rstrip()[-1:] in ".?!" and words[-1] not in HANGING
 
 
-def parakeet() -> Path:
-    """The folder with Parakeet's files, downloaded the first time.
+def parakeet(repo: str, revision: str | None) -> Path:
+    """The folder with this Parakeet's files, downloaded the first time.
 
     Plain files, not the Hugging Face cache: there the big model's second file
     is a link into another folder, which onnxruntime refuses to follow.
     """
     from huggingface_hub import snapshot_download
 
-    folder = MODELS / PARAKEET.split("/")[1]
+    folder = MODELS / repo.split("/")[1]
     if not folder.exists():
-        log.info("downloading Parakeet (2.5 GB)")
+        log.info("downloading %s (2.5 GB)", repo)
         partial = folder.with_name(folder.name + ".partial")
-        snapshot_download(PARAKEET, local_dir=partial, ignore_patterns=["*int8*", "*fp16*"])
+        snapshot_download(repo, revision=revision, local_dir=partial, ignore_patterns=["*int8*", "*fp16*"])
         partial.rename(folder)  # so a download cut short isn't taken for the model
     return folder
+
+
+def load_parakeet(providers: list):
+    """The first Parakeet that downloads, loads and runs."""
+    import onnx_asr
+
+    for repo, revision in PARAKEETS:
+        try:
+            asr = onnx_asr.load_model("nemo-parakeet-tdt-0.6b-v3", parakeet(repo, revision), providers=providers)
+            asr.recognize(np.zeros(RATE, dtype=np.float32), sample_rate=RATE)
+            log.info("using %s", repo)
+            return asr
+        except Exception:
+            if repo == PARAKEETS[-1][0]:
+                raise
+            log.exception("%s didn't work, trying the next one", repo)
 
 
 class Models:
     def __init__(self) -> None:
         import onnxruntime as ort
-        import onnx_asr
         from huggingface_hub import hf_hub_download
         from supertonic import TTS
 
         cuda = "CUDAExecutionProvider" in ort.get_available_providers()
         gpu = [("CUDAExecutionProvider", {"arena_extend_strategy": "kSameAsRequested", "cudnn_conv_algo_search": "HEURISTIC"})]
         providers = (gpu if cuda else []) + ["CPUExecutionProvider"]
-        self.asr = onnx_asr.load_model("nemo-parakeet-tdt-0.6b-v3", parakeet(), providers=providers)
+        self.asr = load_parakeet(providers)
         self.tts = TTS()
         if cuda:
             # supertonic only takes providers by name, and loads on the processor otherwise.
